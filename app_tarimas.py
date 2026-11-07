@@ -99,7 +99,7 @@ def obtener_fecha_y_turno_auto():
     else:
         fecha_dt = ahora
         
-    fecha_formateada = fecha_dt.strftime("%d/%m/%Y") # Formato DD/MM/YYYY
+    fecha_formateada = fecha_dt.strftime("%d/%m/%Y")
     
     # REGLA DE TURNO CON VENTANA DE TOLERANCIA
     if dtime(9, 0) <= hora_actual < dtime(17, 0):
@@ -112,9 +112,10 @@ def obtener_fecha_y_turno_auto():
     return fecha_formateada, turno
 
 # =========================================================
-# CONEXIÓN A GOOGLE SHEETS
+# CONEXIÓN OPTIMIZADA A GOOGLE SHEETS (CON CACHÉ)
 # =========================================================
-try:
+@st.cache_resource(ttl=3600)
+def conectar_google_sheets():
     SPREADSHEET_ID_TARIMAS = st.secrets["SPREADSHEET_ID_TARIMAS"]
     gcp_data = st.secrets["GCP_SERVICE_ACCOUNT"]
     
@@ -126,7 +127,10 @@ try:
     scopes = ["https://www.googleapis.com/auth/spreadsheets"]
     credentials = Credentials.from_service_account_info(GCP_CREDS, scopes=scopes)
     gc = gspread.authorize(credentials)
-    sheet = gc.open_by_key(SPREADSHEET_ID_TARIMAS).sheet1
+    return gc.open_by_key(SPREADSHEET_ID_TARIMAS).sheet1
+
+try:
+    sheet = conectar_google_sheets()
 except Exception as e:
     st.error(f"⚠️ Error al conectar con Google Sheets: {e}")
     st.stop()
@@ -164,7 +168,7 @@ else:
             value=datetime.now(ZONA_HORARIA_MX),
             format="DD/MM/YYYY"
         )
-        fecha_reg = fecha_input.strftime("%d/%m/%Y") # Formato DD/MM/YYYY
+        fecha_reg = fecha_input.strftime("%d/%m/%Y")
     with col_t:
         turno_reg = st.selectbox("Turno", ["1", "2", "3"])
 
