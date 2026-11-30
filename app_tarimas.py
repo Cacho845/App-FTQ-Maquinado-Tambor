@@ -222,7 +222,7 @@ if modelos_seleccionados:
                     key=f"unidad_rech_{modelo}"
                 )
 
-            # OPCIÓN A: RECHAZO POR PIEZAS (POR DEFECTO)
+            # OPCIÓN A: RECHAZO POR PIEZAS (Piezas reemplazadas -> 0 tarimas completas rechazadas)
             if unidad_rechazo == "🔢 Por Piezas":
                 with col_r_cant:
                     num_lotes_def = st.number_input(
@@ -252,7 +252,6 @@ if modelos_seleccionados:
                         
                         cod_num = cod_def if cod_def else "Sin seleccionar"
                         desc_def = DEFECTOS_OP60.get(cod_def, "Sin seleccionar") if cod_def else "Sin seleccionar"
-                        tarimas_equiv = round(pzas_rech_lote / cap_pzas, 2)
 
                         registros_capturados.append({
                             "Fecha": fecha_reg,
@@ -260,7 +259,7 @@ if modelos_seleccionados:
                             "Inspector": inspector,
                             "#Parte": modelo,
                             "Pzas_x_Pallet": cap_pzas,
-                            "Tarimas": tarimas_equiv,
+                            "Tarimas": 0,  # 0 porque son piezas individuales reemplazadas, no tarimas completas
                             "1era revisión": 0,
                             "2da revisión": 0,
                             "Rechazado": pzas_rech_lote,
@@ -375,7 +374,6 @@ if modelos_seleccionados:
     elif len(registros_capturados) == 0:
         st.info("💡 Ingresa al menos 1 tarima liberada o 1 rechazo para poder realizar el registro.")
     else:
-        # Agregar los valores de Hoja Verde y Hoja Amarilla a los registros
         for r in registros_capturados:
             r["Hoja_Verde"] = hoja_verde
             r["Hoja_Amarilla"] = hoja_amarilla
