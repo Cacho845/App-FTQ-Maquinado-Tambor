@@ -1,4 +1,5 @@
 import streamlit as st
+import streamlit.components.v1 as components
 import pandas as pd
 import json
 import urllib.parse
@@ -11,6 +12,29 @@ from zoneinfo import ZoneInfo
 # CONFIGURACIÓN Y CATÁLOGOS DE PLANTA
 # =========================================================
 st.set_page_config(page_title="Liberación de Tarimas", page_icon="📦", layout="centered")
+
+# Evitar que salte el teclado móvil en selectores (Multiselect y Selectbox)
+components.html(
+    """
+    <script>
+    const doc = window.parent.document;
+    const bloquearTecladoSelects = () => {
+        const inputs = doc.querySelectorAll('div[data-baseweb="select"] input');
+        inputs.forEach(inp => {
+            if (!inp.hasAttribute('readonly')) {
+                inp.setAttribute('readonly', 'true');
+                inp.setAttribute('inputmode', 'none');
+            }
+        });
+    };
+    const observer = new MutationObserver(bloquearTecladoSelects);
+    observer.observe(doc.body, { childList: true, subtree: true });
+    bloquearTecladoSelects();
+    </script>
+    """,
+    height=0,
+    width=0
+)
 
 # Zona horaria oficial para Pachuca, Hidalgo
 ZONA_HORARIA_MX = ZoneInfo("America/Mexico_City")
@@ -114,28 +138,28 @@ def obtener_fecha_y_turno_auto():
 
 def construir_mensaje_whatsapp(fecha, turno, inspector, resumen_modelos, total_lib, h_verde, h_amarilla, total_pzas_rech):
     lineas = [
-        "*REPORTE DE LIBERACION DE TARIMAS*",
-        f"*Fecha:* {fecha} | *Turno:* {turno}",
-        f"*Inspector:* {inspector}",
+        "\U0001F4E6 *REPORTE DE LIBERACIÓN DE TARIMAS*",
+        f"\U0001F4C5 *Fecha:* {fecha} | \U0001F552 *Turno:* {turno}",
+        f"\U0001F477 *Inspector:* {inspector}",
         "",
-        "*Tarimas Liberadas por Modelo:*"
+        "\U0001F4CB *Tarimas Liberadas por Modelo:*"
     ]
     
     for mod, datos in resumen_modelos.items():
         if datos["tarimas_lib"] > 0:
-            lineas.append(f"- *#{mod}:* {datos['tarimas_lib']} tarimas ({datos['pzas_lib']} pzas)")
+            lineas.append(f"\u25AA *#{mod}:* {datos['tarimas_lib']} tarimas ({datos['pzas_lib']} pzas)")
         elif datos["pzas_rech"] > 0:
-            lineas.append(f"- *#{mod}:* 0 tarimas liberadas ({datos['pzas_rech']} pzas rechazadas)")
+            lineas.append(f"\u25AA *#{mod}:* 0 tarimas liberadas ({datos['pzas_rech']} pzas rechazadas)")
 
     lineas.extend([
         "",
-        f"*Total Tarimas Liberadas:* {total_lib}",
-        f"*Hojas Verdes:* {h_verde}",
-        f"*Hojas Amarillas:* {h_amarilla}"
+        f"\u2705 *Total Tarimas Liberadas:* {total_lib}",
+        f"\U0001F7E2 *Hojas Verdes:* {h_verde}",
+        f"\U0001F7E1 *Hojas Amarillas:* {h_amarilla}"
     ])
     
     if total_pzas_rech > 0:
-        lineas.append(f"*Total Piezas Rechazadas:* {total_pzas_rech}")
+        lineas.append(f"\u26A0 *Total Piezas Rechazadas:* {total_pzas_rech}")
         
     return "\n".join(lineas)
 
@@ -204,11 +228,31 @@ st.divider()
 
 # 2. SELECCIÓN DE MODELOS LIBERADOS
 st.subheader("2. Selecciona los Números de Parte Inspeccionados")
+opciones_modelos = list(CAPACIDAD_PALLET.keys()) + ["Otro"]
 modelos_seleccionados = st.multiselect(
     "Puedes elegir varios modelos a la vez:",
-    options=list(CAPACIDAD_PALLET.keys()),
-    placeholder="Haz clic aquí para seleccionar los números de parte..."
+    options=opciones_modelos,
+    placeholder="Toca aquí para elegir números de parte..."
 )
+
+# Manejo de modelo personalizado ("Otro")
+modelos_activos = []
+capacidad_dinamica = dict(CAPACIDAD_PALLET)
+
+for mod in modelos_seleccionados:
+    if mod == "Otro":
+        c_otro_mod, c_otro_cap = st.columns([1.5, 1])
+        with c_otro_mod:
+            nuevo_modelo = st.text_input("Escribe el nuevo # de Parte:", key="nuevo_modelo_txt").strip().upper()
+        with c_otro_cap:
+            nueva_cap = st.number_input("Pzas por pallet:", min_value=1, value=20, step=1, key="nueva_cap_num")
+        if nuevo_modelo:
+            capacidad_dinamica[nuevo_modelo] = nueva_cap
+            if nuevo_modelo not in modelos_activos:
+                modelos_activos.append(nuevo_modelo)
+    else:
+        if mod not in modelos_activos:
+            modelos_activos.append(mod)
 
 # 3. CAPTURA DETALLADA POR MODELO
 registros_capturados = []
@@ -216,12 +260,12 @@ resumen_por_modelo = {}
 total_tarimas_liberadas = 0
 total_piezas_rechazadas = 0
 
-if modelos_seleccionados:
+if modelos_activos:
     st.divider()
     st.subheader("3. Conteo de Tarimas y Rechazos por Modelo")
 
-    for modelo in modelos_seleccionados:
-        cap_pzas = CAPACIDAD_PALLET[modelo]
+    for modelo in modelos_activos:
+        cap_pzas = capacidad_dinamica[modelo]
         resumen_por_modelo[modelo] = {"tarimas_lib": 0, "pzas_lib": 0, "pzas_rech": 0}
         
         with st.expander(f"📌 **Modelo #{modelo}** ({cap_pzas} pzas/pallet)", expanded=True):
@@ -408,6 +452,8 @@ if modelos_seleccionados:
 
     if inspector == "Seleccionar..." or not inspector.strip():
         st.error("⚠️ Por favor selecciona tu nombre de inspector en la Sección 1 antes de guardar.")
+    elif "Otro" in modelos_seleccionados and not any(m not in CAPACIDAD_PALLET for m in modelos_activos):
+        st.error("⚠️ Escribe el nuevo número de parte en la Sección 2 antes de continuar.")
     elif defectos_pendientes:
         st.error("⚠️ Asigna el código de defecto para todos los rechazos capturados antes de enviar.")
     elif len(registros_capturados) == 0:
