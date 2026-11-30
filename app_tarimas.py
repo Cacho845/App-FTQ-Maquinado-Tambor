@@ -259,7 +259,7 @@ if modelos_seleccionados:
                             "Inspector": inspector,
                             "#Parte": modelo,
                             "Pzas_x_Pallet": cap_pzas,
-                            "Tarimas": 0,  # 0 porque son piezas individuales reemplazadas, no tarimas completas
+                            "Tarimas": 0,
                             "1era revisión": 0,
                             "2da revisión": 0,
                             "Rechazado": pzas_rech_lote,
@@ -374,9 +374,14 @@ if modelos_seleccionados:
     elif len(registros_capturados) == 0:
         st.info("💡 Ingresa al menos 1 tarima liberada o 1 rechazo para poder realizar el registro.")
     else:
-        for r in registros_capturados:
-            r["Hoja_Verde"] = hoja_verde
-            r["Hoja_Amarilla"] = hoja_amarilla
+        # Colocar Hoja_Verde y Hoja_Amarilla SOLO en la primera fila; 0 en las demás
+        for idx, r in enumerate(registros_capturados):
+            if idx == 0:
+                r["Hoja_Verde"] = hoja_verde
+                r["Hoja_Amarilla"] = hoja_amarilla
+            else:
+                r["Hoja_Verde"] = 0
+                r["Hoja_Amarilla"] = 0
 
         df_resumen = pd.DataFrame(registros_capturados)
         st.dataframe(df_resumen, use_container_width=True)
