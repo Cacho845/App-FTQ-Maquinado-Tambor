@@ -359,13 +359,6 @@ if modelos_seleccionados:
             key="cant_hoja_amarilla"
         )
 
-    suma_hojas = hoja_verde + hoja_amarilla
-    if total_tarimas_liberadas > 0:
-        if suma_hojas == total_tarimas_liberadas:
-            st.success(f"✅ Cuadre exacto: **{hoja_verde}** Hoja Verde + **{hoja_amarilla}** Hoja Amarilla = **{total_tarimas_liberadas}** tarimas liberadas.")
-        else:
-            st.warning(f"⚠️ La suma de hojas (**{suma_hojas}**) aún no coincide con el total de tarimas liberadas (**{total_tarimas_liberadas}**).")
-
     # 5. CONFIRMACIÓN Y GUARDADO
     st.divider()
     st.subheader("5. Confirmar y Registrar en Google Sheets")
@@ -382,6 +375,11 @@ if modelos_seleccionados:
     elif len(registros_capturados) == 0:
         st.info("💡 Ingresa al menos 1 tarima liberada o 1 rechazo para poder realizar el registro.")
     else:
+        # Agregar los valores de Hoja Verde y Hoja Amarilla a los registros
+        for r in registros_capturados:
+            r["Hoja_Verde"] = hoja_verde
+            r["Hoja_Amarilla"] = hoja_amarilla
+
         df_resumen = pd.DataFrame(registros_capturados)
         st.dataframe(df_resumen, use_container_width=True)
 
@@ -400,7 +398,9 @@ if modelos_seleccionados:
                         r["2da revisión"],
                         r["Rechazado"],
                         r["Descripcion_Defecto"],
-                        r["Cod_Defecto"]
+                        r["Cod_Defecto"],
+                        r["Hoja_Verde"],
+                        r["Hoja_Amarilla"]
                     ]
                     filas_insertar.append(fila)
 
