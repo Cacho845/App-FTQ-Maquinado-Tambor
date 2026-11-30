@@ -184,16 +184,17 @@ modelos_seleccionados = st.multiselect(
 
 # 3. CAPTURA DETALLADA POR MODELO
 registros_capturados = []
+total_tarimas_liberadas = 0
 
 if modelos_seleccionados:
     st.divider()
-    st.subheader("3. Conteo de Tarimas por Modelo")
+    st.subheader("3. Conteo de Tarimas y Rechazos por Modelo")
 
     for modelo in modelos_seleccionados:
         cap_pzas = CAPACIDAD_PALLET[modelo]
         
         with st.expander(f"📌 **Modelo #{modelo}** ({cap_pzas} pzas/pallet)", expanded=True):
-            col_t1, col_t2, col_t3 = st.columns(3)
+            col_t1, col_t2 = st.columns(2)
             
             with col_t1:
                 t_paso1 = st.number_input(
@@ -205,24 +206,102 @@ if modelos_seleccionados:
                     f"Tarimas Pasaron 2da Rev. ({modelo})",
                     min_value=0, value=0, step=1, key=f"t2_{modelo}"
                 )
-            with col_t3:
-                t_rech = st.number_input(
-                    f"Tarimas Rechazadas 1ra Rev. ({modelo})",
-                    min_value=0, value=0, step=1, key=f"tr_{modelo}"
+
+            # Sumar al contador global de tarimas liberadas (1ra + 2da rev)
+            total_tarimas_liberadas += (t_paso1 + t_paso2)
+
+            # --- SECCIÓN DE RECHAZOS (POR PIEZAS POR DEFECTO O POR TARIMAS) ---
+            st.markdown("---")
+            col_r_modo, col_r_cant = st.columns([1.2, 1])
+            
+            with col_r_modo:
+                unidad_rechazo = st.radio(
+                    f"Captura de rechazo ({modelo}):",
+                    ["🔢 Por Piezas", "📦 Por Tarimas"],
+                    horizontal=True,
+                    key=f"unidad_rech_{modelo}"
                 )
 
-            # Desglose de defectos para tarimas rechazadas
-            codigos_defectos_list = []
-            if t_rech > 0:
-                st.warning(f"⚠️ Asigna el código de defecto para las **{t_rech}** tarima(s) rechazada(s):")
-                for i in range(1, t_rech + 1):
-                    cod_def = st.selectbox(
-                        f"Código de Defecto - Tarima Rechazada #{i} ({modelo})",
-                        options=[""] + list(DEFECTOS_OP60.keys()),
-                        format_func=lambda x: f"{x} - {DEFECTOS_OP60[x]}" if x in DEFECTOS_OP60 else "Selecciona defecto...",
-                        key=f"def_{modelo}_{i}"
+            # OPCIÓN A: RECHAZO POR PIEZAS (POR DEFECTO)
+            if unidad_rechazo == "🔢 Por Piezas":
+                with col_r_cant:
+                    num_lotes_def = st.number_input(
+                        "¿Cuántos defectos distintos hubo?",
+                        min_value=0, value=0, step=1,
+                        help="Deja en 0 si no hubo piezas rechazadas. Pon 1 si todas las piezas rechazadas tienen el mismo defecto.",
+                        key=f"lotes_def_{modelo}"
                     )
-                    codigos_defectos_list.append(cod_def)
+
+                if num_lotes_def > 0:
+                    st.warning(f"⚠️ Captura la cantidad de piezas y el defecto para **{modelo}**:")
+                    for i in range(1, num_lotes_def + 1):
+                        c_pzas, c_cod = st.columns([1, 2])
+                        with c_pzas:
+                            pzas_rech_lote = st.number_input(
+                                f"Piezas Rechazadas #{i}",
+                                min_value=1, value=1, step=1,
+                                key=f"pzas_r_{modelo}_{i}"
+                            )
+                        with c_cod:
+                            cod_def = st.selectbox(
+                                f"Defecto #{i} ({modelo})",
+                                options=[""] + list(DEFECTOS_OP60.keys()),
+                                format_func=lambda x: f"{x} - {DEFECTOS_OP60[x]}" if x in DEFECTOS_OP60 else "Selecciona defecto...",
+                                key=f"def_pzas_{modelo}_{i}"
+                            )
+                        
+                        cod_num = cod_def if cod_def else "Sin seleccionar"
+                        desc_def = DEFECTOS_OP60.get(cod_def, "Sin seleccionar") if cod_def else "Sin seleccionar"
+                        tarimas_equiv = round(pzas_rech_lote / cap_pzas, 2)
+
+                        registros_capturados.append({
+                            "Fecha": fecha_reg,
+                            "Turno": turno_reg,
+                            "Inspector": inspector,
+                            "#Parte": modelo,
+                            "Pzas_x_Pallet": cap_pzas,
+                            "Tarimas": tarimas_equiv,
+                            "1era revisión": 0,
+                            "2da revisión": 0,
+                            "Rechazado": pzas_rech_lote,
+                            "Descripcion_Defecto": desc_def,
+                            "Cod_Defecto": cod_num
+                        })
+
+            # OPCIÓN B: RECHAZO POR TARIMAS COMPLETAS
+            else:
+                with col_r_cant:
+                    t_rech = st.number_input(
+                        f"Tarimas Rechazadas ({modelo})",
+                        min_value=0, value=0, step=1,
+                        key=f"tr_{modelo}"
+                    )
+
+                if t_rech > 0:
+                    st.warning(f"⚠️ Asigna el código de defecto para las **{t_rech}** tarima(s) rechazada(s):")
+                    for i in range(1, t_rech + 1):
+                        cod_def = st.selectbox(
+                            f"Código de Defecto - Tarima Rechazada #{i} ({modelo})",
+                            options=[""] + list(DEFECTOS_OP60.keys()),
+                            format_func=lambda x: f"{x} - {DEFECTOS_OP60[x]}" if x in DEFECTOS_OP60 else "Selecciona defecto...",
+                            key=f"def_tar_{modelo}_{i}"
+                        )
+                        cod_num = cod_def if cod_def else "Sin seleccionar"
+                        desc_def = DEFECTOS_OP60.get(cod_def, "Sin seleccionar") if cod_def else "Sin seleccionar"
+
+                        registros_capturados.append({
+                            "Fecha": fecha_reg,
+                            "Turno": turno_reg,
+                            "Inspector": inspector,
+                            "#Parte": modelo,
+                            "Pzas_x_Pallet": cap_pzas,
+                            "Tarimas": 1,
+                            "1era revisión": 0,
+                            "2da revisión": 0,
+                            "Rechazado": cap_pzas,
+                            "Descripcion_Defecto": desc_def,
+                            "Cod_Defecto": cod_num
+                        })
 
             # 1. Fila para Aceptadas en 1ra Revisión
             if t_paso1 > 0:
@@ -256,28 +335,40 @@ if modelos_seleccionados:
                     "Cod_Defecto": "N/A"
                 })
 
-            # 3. FILAS INDIVIDUALES POR CADA TARIMA RECHAZADA
-            if t_rech > 0:
-                for cod in codigos_defectos_list:
-                    cod_num = cod if cod else "Sin seleccionar"
-                    desc_def = DEFECTOS_OP60.get(cod, "Sin seleccionar") if cod else "Sin seleccionar"
-                    registros_capturados.append({
-                        "Fecha": fecha_reg,
-                        "Turno": turno_reg,
-                        "Inspector": inspector,
-                        "#Parte": modelo,
-                        "Pzas_x_Pallet": cap_pzas,
-                        "Tarimas": 1,
-                        "1era revisión": 0,
-                        "2da revisión": 0,
-                        "Rechazado": cap_pzas,
-                        "Descripcion_Defecto": desc_def,
-                        "Cod_Defecto": cod_num
-                    })
-
-    # 4. RESUMEN Y GUARDADO
+    # 4. RESUMEN DE LIBERACIÓN Y ETIQUETADO (HOJA VERDE / AMARILLA)
     st.divider()
-    st.subheader("4. Confirmar y Registrar en Google Sheets")
+    st.subheader("4. Resumen de Tarimas Liberadas y Etiquetado")
+
+    col_tot, col_hv, col_ha = st.columns(3)
+    with col_tot:
+        st.metric(
+            label="📦 Total Tarimas Liberadas",
+            value=f"{total_tarimas_liberadas}",
+            help="Suma automática de tarimas aprobadas en 1ra y 2da revisión."
+        )
+    with col_hv:
+        hoja_verde = st.number_input(
+            "🟢 Con Hoja Verde",
+            min_value=0, value=0, step=1,
+            key="cant_hoja_verde"
+        )
+    with col_ha:
+        hoja_amarilla = st.number_input(
+            "🟡 Con Hoja Amarilla",
+            min_value=0, value=0, step=1,
+            key="cant_hoja_amarilla"
+        )
+
+    suma_hojas = hoja_verde + hoja_amarilla
+    if total_tarimas_liberadas > 0:
+        if suma_hojas == total_tarimas_liberadas:
+            st.success(f"✅ Cuadre exacto: **{hoja_verde}** Hoja Verde + **{hoja_amarilla}** Hoja Amarilla = **{total_tarimas_liberadas}** tarimas liberadas.")
+        else:
+            st.warning(f"⚠️ La suma de hojas (**{suma_hojas}**) aún no coincide con el total de tarimas liberadas (**{total_tarimas_liberadas}**).")
+
+    # 5. CONFIRMACIÓN Y GUARDADO
+    st.divider()
+    st.subheader("5. Confirmar y Registrar en Google Sheets")
 
     defectos_pendientes = any(
         r["Rechazado"] > 0 and (r["Cod_Defecto"] == "Sin seleccionar" or r["Descripcion_Defecto"] == "Sin seleccionar")
@@ -287,9 +378,9 @@ if modelos_seleccionados:
     if inspector == "Seleccionar..." or not inspector.strip():
         st.error("⚠️ Por favor selecciona tu nombre de inspector en la Sección 1 antes de guardar.")
     elif defectos_pendientes:
-        st.error("⚠️ Asigna el código de defecto para cada una de las tarimas rechazadas antes de enviar.")
+        st.error("⚠️ Asigna el código de defecto para todos los rechazos capturados antes de enviar.")
     elif len(registros_capturados) == 0:
-        st.info("💡 Ingresa al menos 1 tarima (pasada o rechazada) para poder realizar el registro.")
+        st.info("💡 Ingresa al menos 1 tarima liberada o 1 rechazo para poder realizar el registro.")
     else:
         df_resumen = pd.DataFrame(registros_capturados)
         st.dataframe(df_resumen, use_container_width=True)
