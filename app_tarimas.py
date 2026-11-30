@@ -1,6 +1,7 @@
 import streamlit as st
 import pandas as pd
 import json
+import urllib.parse
 import gspread
 from google.oauth2.service_account import Credentials
 from datetime import datetime, time as dtime, timedelta
@@ -111,6 +112,33 @@ def obtener_fecha_y_turno_auto():
         
     return fecha_formateada, turno
 
+def construir_mensaje_whatsapp(fecha, turno, inspector, resumen_modelos, total_lib, h_verde, h_amarilla, total_pzas_rech):
+    lineas = [
+        "📦 *REPORTE DE LIBERACIÓN DE TARIMAS*",
+        f"📅 *Fecha:* {fecha} | 🕒 *Turno:* {turno}",
+        f"👷 *Inspector:* {inspector}",
+        "",
+        "*Tarimas Liberadas por Modelo:*"
+    ]
+    
+    for mod, datos in resumen_modelos.items():
+        if datos["tarimas_lib"] > 0:
+            lineas.append(f"• *#{mod}:* {datos['tarimas_lib']} tarimas ({datos['pzas_lib']} pzas)")
+        elif datos["pzas_rech"] > 0:
+            lineas.append(f"• *#{mod}:* 0 tarimas liberadas ({datos['pzas_rech']} pzas rechazadas)")
+
+    lineas.extend([
+        "",
+        f"✅ *Total Tarimas Liberadas:* {total_lib}",
+        f"🟢 *Hojas Verdes:* {h_verde}",
+        f"🟡 *Hojas Amarillas:* {h_amarilla}"
+    ])
+    
+    if total_pzas_rech > 0:
+        lineas.append(f"⚠️ *Total Piezas Rechazadas:* {total_pzas_rech}")
+        
+    return "\n".join(lineas)
+
 # =========================================================
 # CONEXIÓN OPTIMIZADA A GOOGLE SHEETS (CON CACHÉ)
 # =========================================================
@@ -184,7 +212,9 @@ modelos_seleccionados = st.multiselect(
 
 # 3. CAPTURA DETALLADA POR MODELO
 registros_capturados = []
+resumen_por_modelo = {}
 total_tarimas_liberadas = 0
+total_piezas_rechazadas = 0
 
 if modelos_seleccionados:
     st.divider()
@@ -192,6 +222,7 @@ if modelos_seleccionados:
 
     for modelo in modelos_seleccionados:
         cap_pzas = CAPACIDAD_PALLET[modelo]
+        resumen_por_modelo[modelo] = {"tarimas_lib": 0, "pzas_lib": 0, "pzas_rech": 0}
         
         with st.expander(f"📌 **Modelo #{modelo}** ({cap_pzas} pzas/pallet)", expanded=True):
             col_t1, col_t2 = st.columns(2)
@@ -207,8 +238,10 @@ if modelos_seleccionados:
                     min_value=0, value=0, step=1, key=f"t2_{modelo}"
                 )
 
-            # Sumar al contador global de tarimas liberadas (1ra + 2da rev)
-            total_tarimas_liberadas += (t_paso1 + t_paso2)
+            tarimas_lib_modelo = t_paso1 + t_paso2
+            total_tarimas_liberadas += tarimas_lib_modelo
+            resumen_por_modelo[modelo]["tarimas_lib"] = tarimas_lib_modelo
+            resumen_por_modelo[modelo]["pzas_lib"] = tarimas_lib_modelo * cap_pzas
 
             # --- SECCIÓN DE RECHAZOS (POR PIEZAS POR DEFECTO O POR TARIMAS) ---
             st.markdown("---")
@@ -222,7 +255,7 @@ if modelos_seleccionados:
                     key=f"unidad_rech_{modelo}"
                 )
 
-            # OPCIÓN A: RECHAZO POR PIEZAS (Piezas reemplazadas -> 0 tarimas completas rechazadas)
+            # OPCIÓN A: RECHAZO POR PIEZAS
             if unidad_rechazo == "🔢 Por Piezas":
                 with col_r_cant:
                     num_lotes_def = st.number_input(
@@ -252,6 +285,9 @@ if modelos_seleccionados:
                         
                         cod_num = cod_def if cod_def else "Sin seleccionar"
                         desc_def = DEFECTOS_OP60.get(cod_def, "Sin seleccionar") if cod_def else "Sin seleccionar"
+                        
+                        resumen_por_modelo[modelo]["pzas_rech"] += pzas_rech_lote
+                        total_piezas_rechazadas += pzas_rech_lote
 
                         registros_capturados.append({
                             "Fecha": fecha_reg,
@@ -287,6 +323,9 @@ if modelos_seleccionados:
                         )
                         cod_num = cod_def if cod_def else "Sin seleccionar"
                         desc_def = DEFECTOS_OP60.get(cod_def, "Sin seleccionar") if cod_def else "Sin seleccionar"
+                        
+                        resumen_por_modelo[modelo]["pzas_rech"] += cap_pzas
+                        total_piezas_rechazadas += cap_pzas
 
                         registros_capturados.append({
                             "Fecha": fecha_reg,
@@ -374,7 +413,6 @@ if modelos_seleccionados:
     elif len(registros_capturados) == 0:
         st.info("💡 Ingresa al menos 1 tarima liberada o 1 rechazo para poder realizar el registro.")
     else:
-        # Colocar Hoja_Verde y Hoja_Amarilla SOLO en la primera fila; 0 en las demás
         for idx, r in enumerate(registros_capturados):
             if idx == 0:
                 r["Hoja_Verde"] = hoja_verde
@@ -408,7 +446,32 @@ if modelos_seleccionados:
                     filas_insertar.append(fila)
 
                 sheet.append_rows(filas_insertar)
+                
+                # Generar y guardar reporte para WhatsApp en sesión
+                msg_wa = construir_mensaje_whatsapp(
+                    fecha_reg, turno_reg, inspector,
+                    resumen_por_modelo, total_tarimas_liberadas,
+                    hoja_verde, hoja_amarilla, total_piezas_rechazadas
+                )
+                st.session_state["ultimo_reporte_wa"] = msg_wa
+                
                 st.balloons()
                 st.success("✅ ¡Registros guardados exitosamente en Google Sheets!")
             except Exception as e:
                 st.error(f"Error al guardar los datos: {e}")
+
+# Mostrar bloque de envío a WhatsApp una vez guardado el registro
+if "ultimo_reporte_wa" in st.session_state:
+    st.divider()
+    st.subheader("📲 Enviar Resumen al Grupo de WhatsApp")
+    
+    texto_wa = st.session_state["ultimo_reporte_wa"]
+    st.code(texto_wa, language=None)
+    
+    url_wa = f"https://wa.me/?text={urllib.parse.quote(texto_wa)}"
+    st.link_button(
+        "📤 Abrir WhatsApp y Enviar al Grupo",
+        url=url_wa,
+        type="primary",
+        use_container_width=True
+    )
