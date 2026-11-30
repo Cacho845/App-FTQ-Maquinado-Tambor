@@ -114,28 +114,28 @@ def obtener_fecha_y_turno_auto():
 
 def construir_mensaje_whatsapp(fecha, turno, inspector, resumen_modelos, total_lib, h_verde, h_amarilla, total_pzas_rech):
     lineas = [
-        "📦 *REPORTE DE LIBERACIÓN DE TARIMAS*",
-        f"📅 *Fecha:* {fecha} | 🕒 *Turno:* {turno}",
-        f"👷 *Inspector:* {inspector}",
+        "*REPORTE DE LIBERACION DE TARIMAS*",
+        f"*Fecha:* {fecha} | *Turno:* {turno}",
+        f"*Inspector:* {inspector}",
         "",
         "*Tarimas Liberadas por Modelo:*"
     ]
     
     for mod, datos in resumen_modelos.items():
         if datos["tarimas_lib"] > 0:
-            lineas.append(f"• *#{mod}:* {datos['tarimas_lib']} tarimas ({datos['pzas_lib']} pzas)")
+            lineas.append(f"- *#{mod}:* {datos['tarimas_lib']} tarimas ({datos['pzas_lib']} pzas)")
         elif datos["pzas_rech"] > 0:
-            lineas.append(f"• *#{mod}:* 0 tarimas liberadas ({datos['pzas_rech']} pzas rechazadas)")
+            lineas.append(f"- *#{mod}:* 0 tarimas liberadas ({datos['pzas_rech']} pzas rechazadas)")
 
     lineas.extend([
         "",
-        f"✅ *Total Tarimas Liberadas:* {total_lib}",
-        f"🟢 *Hojas Verdes:* {h_verde}",
-        f"🟡 *Hojas Amarillas:* {h_amarilla}"
+        f"*Total Tarimas Liberadas:* {total_lib}",
+        f"*Hojas Verdes:* {h_verde}",
+        f"*Hojas Amarillas:* {h_amarilla}"
     ])
     
     if total_pzas_rech > 0:
-        lineas.append(f"⚠️ *Total Piezas Rechazadas:* {total_pzas_rech}")
+        lineas.append(f"*Total Piezas Rechazadas:* {total_pzas_rech}")
         
     return "\n".join(lineas)
 
@@ -468,7 +468,9 @@ if "ultimo_reporte_wa" in st.session_state:
     texto_wa = st.session_state["ultimo_reporte_wa"]
     st.code(texto_wa, language=None)
     
-    url_wa = f"https://wa.me/?text={urllib.parse.quote(texto_wa)}"
+    texto_codificado = urllib.parse.quote(texto_wa.encode("utf-8"))
+    url_wa = f"https://api.whatsapp.com/send?text={texto_codificado}"
+    
     st.link_button(
         "📤 Abrir WhatsApp y Enviar al Grupo",
         url=url_wa,
