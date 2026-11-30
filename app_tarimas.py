@@ -13,50 +13,56 @@ from zoneinfo import ZoneInfo
 # =========================================================
 st.set_page_config(page_title="Liberación de Tarimas", page_icon="📦", layout="centered")
 
-# CSS para evitar que el navegador móvil detecte campos editables en los selectores
+# CSS: Desactiva eventos táctiles y selección directamente en el input oculto de los desplegables
 st.markdown(
     """
     <style>
     div[data-baseweb="select"] input {
+        pointer-events: none !important;
         caret-color: transparent !important;
         user-select: none !important;
         -webkit-user-select: none !important;
+        opacity: 0 !important;
+        width: 0px !important;
     }
     </style>
     """,
     unsafe_allow_html=True
 )
 
-# Script reforzado: bloquea el teclado virtual en cualquier selectbox o multiselect
+# JavaScript: Anula .focus() a nivel de prototipo en inputs de selectbox/multiselect para Android e iOS
 components.html(
     """
     <script>
     const doc = window.parent.document;
+    const win = window.parent;
 
-    const configurarInputsSelect = () => {
-        const inputs = doc.querySelectorAll('div[data-baseweb="select"] input');
-        inputs.forEach(inp => {
-            inp.setAttribute('readonly', 'readonly');
-            inp.setAttribute('inputmode', 'none');
-        });
-    };
-
-    // Interceptar el foco en tiempo real antes de que el teclado suba
-    if (!window.parent._tecladoBloqueadoInit) {
-        doc.addEventListener('focusin', (e) => {
-            if (e.target && e.target.tagName === 'INPUT' && e.target.closest('div[data-baseweb="select"]')) {
-                e.target.setAttribute('readonly', 'readonly');
-                e.target.setAttribute('inputmode', 'none');
-                e.target.blur();
+    if (!win._bloqueoNativoTeclado) {
+        // 1. Interceptar el método nativo .focus() antes de que Android/iOS abra el teclado
+        const origFocus = win.HTMLElement.prototype.focus;
+        win.HTMLElement.prototype.focus = function() {
+            if (this.tagName === 'INPUT' && this.closest('div[data-baseweb="select"]')) {
+                this.setAttribute('readonly', 'readonly');
+                this.setAttribute('inputmode', 'none');
+                return; // Cancela la llamada de foco al sistema operativo
             }
-        }, true);
+            return origFocus.apply(this, arguments);
+        };
 
-        const observer = new MutationObserver(configurarInputsSelect);
+        // 2. Asegurar atributos en cada nodo nuevo que renderice Streamlit
+        const blindarInputs = () => {
+            doc.querySelectorAll('div[data-baseweb="select"] input').forEach(inp => {
+                inp.setAttribute('readonly', 'readonly');
+                inp.setAttribute('inputmode', 'none');
+                inp.setAttribute('tabindex', '-1');
+            });
+        };
+
+        const observer = new MutationObserver(blindarInputs);
         observer.observe(doc.body, { childList: true, subtree: true });
-        window.parent._tecladoBloqueadoInit = true;
+        blindarInputs();
+        win._bloqueoNativoTeclado = true;
     }
-
-    configurarInputsSelect();
     </script>
     """,
     height=0,
