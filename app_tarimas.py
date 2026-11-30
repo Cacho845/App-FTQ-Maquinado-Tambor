@@ -13,23 +13,50 @@ from zoneinfo import ZoneInfo
 # =========================================================
 st.set_page_config(page_title="Liberación de Tarimas", page_icon="📦", layout="centered")
 
-# Evitar que salte el teclado móvil en selectores (Multiselect y Selectbox)
+# CSS para evitar que el navegador móvil detecte campos editables en los selectores
+st.markdown(
+    """
+    <style>
+    div[data-baseweb="select"] input {
+        caret-color: transparent !important;
+        user-select: none !important;
+        -webkit-user-select: none !important;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True
+)
+
+# Script reforzado: bloquea el teclado virtual en cualquier selectbox o multiselect
 components.html(
     """
     <script>
     const doc = window.parent.document;
-    const bloquearTecladoSelects = () => {
+
+    const configurarInputsSelect = () => {
         const inputs = doc.querySelectorAll('div[data-baseweb="select"] input');
         inputs.forEach(inp => {
-            if (!inp.hasAttribute('readonly')) {
-                inp.setAttribute('readonly', 'true');
-                inp.setAttribute('inputmode', 'none');
-            }
+            inp.setAttribute('readonly', 'readonly');
+            inp.setAttribute('inputmode', 'none');
         });
     };
-    const observer = new MutationObserver(bloquearTecladoSelects);
-    observer.observe(doc.body, { childList: true, subtree: true });
-    bloquearTecladoSelects();
+
+    // Interceptar el foco en tiempo real antes de que el teclado suba
+    if (!window.parent._tecladoBloqueadoInit) {
+        doc.addEventListener('focusin', (e) => {
+            if (e.target && e.target.tagName === 'INPUT' && e.target.closest('div[data-baseweb="select"]')) {
+                e.target.setAttribute('readonly', 'readonly');
+                e.target.setAttribute('inputmode', 'none');
+                e.target.blur();
+            }
+        }, true);
+
+        const observer = new MutationObserver(configurarInputsSelect);
+        observer.observe(doc.body, { childList: true, subtree: true });
+        window.parent._tecladoBloqueadoInit = true;
+    }
+
+    configurarInputsSelect();
     </script>
     """,
     height=0,
