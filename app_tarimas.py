@@ -173,7 +173,7 @@ def obtener_fecha_y_turno_auto():
         
     return fecha_formateada, turno
 
-def construir_mensaje_whatsapp(fecha, turno, inspector, resumen_modelos, total_lib, h_verde, h_amarilla, total_pzas_rech, pzas_h_blanca):
+def construir_mensaje_whatsapp(fecha, turno, inspector, resumen_modelos, total_lib, h_verde, h_amarilla, total_pzas_rech, tarimas_h_blanca):
     lineas = [
         "\U0001F4E6 *REPORTE DE LIBERACIÓN Y CONTENCIÓN*",
         f"\U0001F4C5 *Fecha:* {fecha} | \U0001F552 *Turno:* {turno}",
@@ -203,7 +203,7 @@ def construir_mensaje_whatsapp(fecha, turno, inspector, resumen_modelos, total_l
 
     lineas.extend([
         "",
-        f"\u2B1C *Contención 10130746 (Hoja Blanca):* {pzas_h_blanca} pzas"
+        f"\u2B1C *Contención 10130746 (Hoja Blanca):* {tarimas_h_blanca} tarimas"
     ])
         
     return "\n".join(lineas)
@@ -489,7 +489,7 @@ with col_ha:
 st.markdown("---")
 st.markdown("#### ⬜ Actividad de Contención (Material Emplayado - 10130746)")
 hoja_blanca = st.number_input(
-    "Piezas colocadas con Hoja Blanca al final del turno:",
+    "Tarimas colocadas con Hoja Blanca al final del turno (1 hoja = 1 tarima):",
     min_value=0, value=0, step=1,
     help="Se registrará en una fila exclusiva como CONTENCIÓN (10130746).",
     key="cant_hoja_blanca"
@@ -499,7 +499,7 @@ hoja_blanca = st.number_input(
 st.divider()
 st.subheader("5. Confirmar y Registrar en Google Sheets")
 
-# Si se reportaron piezas de Hoja Blanca, añadir fila exclusiva para CONTENCIÓN (10130746)
+# Si se reportaron tarimas de Hoja Blanca, añadir fila exclusiva para CONTENCIÓN (10130746)
 if hoja_blanca > 0:
     registros_capturados.append({
         "Fecha": fecha_reg,
@@ -507,7 +507,7 @@ if hoja_blanca > 0:
         "Inspector": inspector,
         "#Parte": NOMBRE_PARTE_CONTENCION,
         "Pzas_x_Pallet": CAPACIDAD_PALLET.get("10130746", 15),
-        "Tarimas": 0,
+        "Tarimas": hoja_blanca,
         "1era revisión": 0,
         "2da revisión": 0,
         "Rechazado": 0,
@@ -527,7 +527,7 @@ elif "Otro" in modelos_seleccionados and not any(m not in CAPACIDAD_PALLET for m
 elif defectos_pendientes:
     st.error("⚠️ Asigna el código de defecto para todos los rechazos capturados antes de enviar.")
 elif len(registros_capturados) == 0:
-    st.info("💡 Ingresa al menos 1 tarima liberada, 1 rechazo o piezas de contención (Hoja Blanca) para registrar.")
+    st.info("💡 Ingresa al menos 1 tarima liberada, 1 rechazo o tarimas de contención (Hoja Blanca) para registrar.")
 else:
     # Asignar Hoja_Verde y Hoja_Amarilla SOLO en la primera fila distinta a CONTENCIÓN (10130746)
     # y Hoja_Blanca SOLO en la fila exclusiva de CONTENCIÓN (10130746)
