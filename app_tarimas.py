@@ -113,9 +113,6 @@ DEFECTOS_OP60 = {
     "1612": "Esmerilado sin granallar",
     "1626": "Falla en balanceo por peso (sin corte)",
     "1650": "Oxido en casting",
-    "2148": "Marcaje de fecha juliana ilegible",
-    "2149": "Marcaje de fecha juliana incompleto",
-    "2151": "Marcaje de fecha juliana encimado",
     "2613": "Caída",
     "2614": "Piloto cerrado",
     "2615": "Piloto abierto",
@@ -146,7 +143,10 @@ DEFECTOS_OP60 = {
     "2642": "Runout",
     "2644": "Falla en balanceo TRU TURN",
     "2645": "Pieza sin estatus",
-    "2646": "Falla en pintura"
+    "2646": "Falla en pintura",
+    "2648": "Marcaje de fecha juliana ilegible",
+    "2649": "Marcaje de fecha juliana incompleto",
+    "2651": "Marcaje de fecha juliana encimado"
 }
 
 NOMBRE_PARTE_CONTENCION = "CONTENCIÓN (10130746)"
