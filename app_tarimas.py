@@ -38,18 +38,16 @@ components.html(
     const win = window.parent;
 
     if (!win._bloqueoNativoTeclado) {
-        // 1. Interceptar el método nativo .focus() antes de que Android/iOS abra el teclado
         const origFocus = win.HTMLElement.prototype.focus;
         win.HTMLElement.prototype.focus = function() {
             if (this.tagName === 'INPUT' && this.closest('div[data-baseweb="select"]')) {
                 this.setAttribute('readonly', 'readonly');
                 this.setAttribute('inputmode', 'none');
-                return; // Cancela la llamada de foco al sistema operativo
+                return;
             }
             return origFocus.apply(this, arguments);
         };
 
-        // 2. Asegurar atributos en cada nodo nuevo que renderice Streamlit
         const blindarInputs = () => {
             doc.querySelectorAll('div[data-baseweb="select"] input').forEach(inp => {
                 inp.setAttribute('readonly', 'readonly');
@@ -99,7 +97,7 @@ INSPECTORES = [
     "Otro"
 ]
 
-# Códigos de defecto para última operación (16xx Fundición / 26xx Maquinado)
+# Códigos de defecto ordenados numéricamente
 DEFECTOS_OP60 = {
     "1601": "Marca de pintura (Molde de fundición)",
     "1602": "Fracturas/Uniones",
@@ -113,6 +111,11 @@ DEFECTOS_OP60 = {
     "1610": "Inclusión de arena",
     "1611": "Exceso de material",
     "1612": "Esmerilado sin granallar",
+    "1626": "Falla en balanceo por peso (sin corte)",
+    "1650": "Oxido en casting",
+    "2148": "Marcaje de fecha juliana ilegible",
+    "2149": "Marcaje de fecha juliana incompleto",
+    "2151": "Marcaje de fecha juliana encimado",
     "2613": "Caída",
     "2614": "Piloto cerrado",
     "2615": "Piloto abierto",
@@ -125,8 +128,6 @@ DEFECTOS_OP60 = {
     "2622": "Marcaje de fecha juliana incorrecto",
     "2623": "Cinturón abierto",
     "2624": "Cinturón cerrado",
-    "2642": "Runout",
-    "1626": "Falla en balanceo por peso (sin corte)",
     "2627": "Falla en balanceo por peso (con corte)",
     "2628": "Profundidad de corte en balanceo",
     "2629": "Corte con escalón o mayor a 120°",
@@ -142,6 +143,7 @@ DEFECTOS_OP60 = {
     "2639": "Rayas en pista",
     "2640": "Rayas en brida",
     "2641": "Oxido",
+    "2642": "Runout",
     "2644": "Falla en balanceo TRU TURN",
     "2645": "Pieza sin estatus",
     "2646": "Falla en pintura"
@@ -169,20 +171,23 @@ def obtener_fecha_y_turno_auto():
         
     return fecha_formateada, turno
 
-def construir_mensaje_whatsapp(fecha, turno, inspector, resumen_modelos, total_lib, h_verde, h_amarilla, total_pzas_rech):
+def construir_mensaje_whatsapp(fecha, turno, inspector, resumen_modelos, total_lib, h_verde, h_amarilla, total_pzas_rech, pzas_h_blanca):
     lineas = [
-        "\U0001F4E6 *REPORTE DE LIBERACIÓN DE TARIMAS*",
+        "\U0001F4E6 *REPORTE DE LIBERACIÓN Y CONTENCIÓN*",
         f"\U0001F4C5 *Fecha:* {fecha} | \U0001F552 *Turno:* {turno}",
-        f"\U0001F477 *Inspector:* {inspector}",
-        "",
-        "\U0001F4CB *Tarimas Liberadas por Modelo:*"
+        f"\U0001F477 *Inspector:* {inspector}"
     ]
     
-    for mod, datos in resumen_modelos.items():
-        if datos["tarimas_lib"] > 0:
-            lineas.append(f"\u25AA *#{mod}:* {datos['tarimas_lib']} tarimas ({datos['pzas_lib']} pzas)")
-        elif datos["pzas_rech"] > 0:
-            lineas.append(f"\u25AA *#{mod}:* 0 tarimas liberadas ({datos['pzas_rech']} pzas rechazadas)")
+    if resumen_modelos:
+        lineas.extend([
+            "",
+            "\U0001F4CB *Tarimas Liberadas por Modelo:*"
+        ])
+        for mod, datos in resumen_modelos.items():
+            if datos["tarimas_lib"] > 0:
+                lineas.append(f"\u25AA *#{mod}:* {datos['tarimas_lib']} tarimas ({datos['pzas_lib']} pzas)")
+            elif datos["pzas_rech"] > 0:
+                lineas.append(f"\u25AA *#{mod}:* 0 tarimas liberadas ({datos['pzas_rech']} pzas rechazadas)")
 
     lineas.extend([
         "",
@@ -193,13 +198,18 @@ def construir_mensaje_whatsapp(fecha, turno, inspector, resumen_modelos, total_l
     
     if total_pzas_rech > 0:
         lineas.append(f"\u26A0 *Total Piezas Rechazadas:* {total_pzas_rech}")
+
+    lineas.extend([
+        "",
+        f"\u2B1C *Contención Material Emplayado (Hoja Blanca):* {pzas_h_blanca} pzas"
+    ])
         
     return "\n".join(lineas)
 
 # =========================================================
-# CONEXIÓN OPTIMIZADA A GOOGLE SHEETS (CON CACHÉ)
+# CONEXIÓN OPTIMIZADA A GOOGLE SHEETS (8 HORAS EN CACHÉ)
 # =========================================================
-@st.cache_resource(ttl=3600)
+@st.cache_resource(ttl=28800)
 def conectar_google_sheets():
     SPREADSHEET_ID_TARIMAS = st.secrets["SPREADSHEET_ID_TARIMAS"]
     gcp_data = st.secrets["GCP_SERVICE_ACCOUNT"]
@@ -263,7 +273,7 @@ st.divider()
 st.subheader("2. Selecciona los Números de Parte Inspeccionados")
 opciones_modelos = list(CAPACIDAD_PALLET.keys()) + ["Otro"]
 modelos_seleccionados = st.multiselect(
-    "Puedes elegir varios modelos a la vez:",
+    "Puedes elegir varios modelos a la vez (o dejar vacío si solo reportas Hoja Blanca):",
     options=opciones_modelos,
     placeholder="Toca aquí para elegir números de parte..."
 )
@@ -450,60 +460,89 @@ if modelos_activos:
                     "Cod_Defecto": "N/A"
                 })
 
-    # 4. RESUMEN DE LIBERACIÓN Y ETIQUETADO (HOJA VERDE / AMARILLA)
-    st.divider()
-    st.subheader("4. Resumen de Tarimas Liberadas y Etiquetado")
+# 4. RESUMEN DE LIBERACIÓN, ETIQUETADO Y CONTENCIÓN (HOJA BLANCA)
+st.divider()
+st.subheader("4. Etiquetado de Liberación y Contención")
 
-    col_tot, col_hv, col_ha = st.columns(3)
-    with col_tot:
-        st.metric(
-            label="📦 Total Tarimas Liberadas",
-            value=f"{total_tarimas_liberadas}",
-            help="Suma automática de tarimas aprobadas en 1ra y 2da revisión."
-        )
-    with col_hv:
-        hoja_verde = st.number_input(
-            "🟢 Con Hoja Verde",
-            min_value=0, value=0, step=1,
-            key="cant_hoja_verde"
-        )
-    with col_ha:
-        hoja_amarilla = st.number_input(
-            "🟡 Con Hoja Amarilla",
-            min_value=0, value=0, step=1,
-            key="cant_hoja_amarilla"
-        )
-
-    # 5. CONFIRMACIÓN Y GUARDADO
-    st.divider()
-    st.subheader("5. Confirmar y Registrar en Google Sheets")
-
-    defectos_pendientes = any(
-        r["Rechazado"] > 0 and (r["Cod_Defecto"] == "Sin seleccionar" or r["Descripcion_Defecto"] == "Sin seleccionar")
-        for r in registros_capturados
+col_tot, col_hv, col_ha = st.columns(3)
+with col_tot:
+    st.metric(
+        label="📦 Total Tarimas Liberadas",
+        value=f"{total_tarimas_liberadas}",
+        help="Suma automática de tarimas aprobadas en 1ra y 2da revisión."
+    )
+with col_hv:
+    hoja_verde = st.number_input(
+        "🟢 Con Hoja Verde",
+        min_value=0, value=0, step=1,
+        key="cant_hoja_verde"
+    )
+with col_ha:
+    hoja_amarilla = st.number_input(
+        "🟡 Con Hoja Amarilla",
+        min_value=0, value=0, step=1,
+        key="cant_hoja_amarilla"
     )
 
-    if inspector == "Seleccionar..." or not inspector.strip():
-        st.error("⚠️ Por favor selecciona tu nombre de inspector en la Sección 1 antes de guardar.")
-    elif "Otro" in modelos_seleccionados and not any(m not in CAPACIDAD_PALLET for m in modelos_activos):
-        st.error("⚠️ Escribe el nuevo número de parte en la Sección 2 antes de continuar.")
-    elif defectos_pendientes:
-        st.error("⚠️ Asigna el código de defecto para todos los rechazos capturados antes de enviar.")
-    elif len(registros_capturados) == 0:
-        st.info("💡 Ingresa al menos 1 tarima liberada o 1 rechazo para poder realizar el registro.")
-    else:
-        for idx, r in enumerate(registros_capturados):
-            if idx == 0:
-                r["Hoja_Verde"] = hoja_verde
-                r["Hoja_Amarilla"] = hoja_amarilla
-            else:
-                r["Hoja_Verde"] = 0
-                r["Hoja_Amarilla"] = 0
+st.markdown("---")
+st.markdown("#### ⬜ Actividad de Contención (Material Emplayado)")
+hoja_blanca = st.number_input(
+    "Piezas colocadas con Hoja Blanca al final del turno:",
+    min_value=0, value=0, step=1,
+    help="Conteo independiente de piezas inspeccionadas en contención de material emplayado listo para embarcar.",
+    key="cant_hoja_blanca"
+)
 
-        df_resumen = pd.DataFrame(registros_capturados)
-        st.dataframe(df_resumen, use_container_width=True)
+# 5. CONFIRMACIÓN Y GUARDADO
+st.divider()
+st.subheader("5. Confirmar y Registrar en Google Sheets")
 
-        if st.button("🚀 Registrar Liberaciones", type="primary", use_container_width=True):
+# Si no hubo liberación de modelos pero sí se reportaron piezas de Hoja Blanca, crear fila de contención
+if len(registros_capturados) == 0 and hoja_blanca > 0:
+    registros_capturados.append({
+        "Fecha": fecha_reg,
+        "Turno": turno_reg,
+        "Inspector": inspector,
+        "#Parte": "CONTENCION",
+        "Pzas_x_Pallet": 0,
+        "Tarimas": 0,
+        "1era revisión": 0,
+        "2da revisión": 0,
+        "Rechazado": 0,
+        "Descripcion_Defecto": "N/A",
+        "Cod_Defecto": "N/A"
+    })
+
+defectos_pendientes = any(
+    r["Rechazado"] > 0 and (r["Cod_Defecto"] == "Sin seleccionar" or r["Descripcion_Defecto"] == "Sin seleccionar")
+    for r in registros_capturados
+)
+
+if inspector == "Seleccionar..." or not inspector.strip():
+    st.error("⚠️ Por favor selecciona tu nombre de inspector en la Sección 1 antes de guardar.")
+elif "Otro" in modelos_seleccionados and not any(m not in CAPACIDAD_PALLET for m in modelos_activos):
+    st.error("⚠️ Escribe el nuevo número de parte en la Sección 2 antes de continuar.")
+elif defectos_pendientes:
+    st.error("⚠️ Asigna el código de defecto para todos los rechazos capturados antes de enviar.")
+elif len(registros_capturados) == 0:
+    st.info("💡 Ingresa al menos 1 tarima liberada, 1 rechazo o piezas de contención (Hoja Blanca) para registrar.")
+else:
+    # Hojas Verdes, Amarillas y Blancas se registran ÚNICAMENTE en la primera fila; 0 en el resto
+    for idx, r in enumerate(registros_capturados):
+        if idx == 0:
+            r["Hoja_Verde"] = hoja_verde
+            r["Hoja_Amarilla"] = hoja_amarilla
+            r["Hoja_Blanca"] = hoja_blanca
+        else:
+            r["Hoja_Verde"] = 0
+            r["Hoja_Amarilla"] = 0
+            r["Hoja_Blanca"] = 0
+
+    df_resumen = pd.DataFrame(registros_capturados)
+    st.dataframe(df_resumen, use_container_width=True)
+
+    if st.button("🚀 Registrar Liberaciones", type="primary", use_container_width=True):
+        with st.spinner("Guardando registros en Google Sheets..."):
             try:
                 filas_insertar = []
                 for r in registros_capturados:
@@ -520,17 +559,22 @@ if modelos_activos:
                         r["Descripcion_Defecto"],
                         r["Cod_Defecto"],
                         r["Hoja_Verde"],
-                        r["Hoja_Amarilla"]
+                        r["Hoja_Amarilla"],
+                        r["Hoja_Blanca"]
                     ]
                     filas_insertar.append(fila)
 
-                sheet.append_rows(filas_insertar)
+                sheet.append_rows(
+                    filas_insertar,
+                    value_input_option="USER_ENTERED",
+                    table_range="A1"
+                )
                 
-                # Generar y guardar reporte para WhatsApp en sesión
                 msg_wa = construir_mensaje_whatsapp(
                     fecha_reg, turno_reg, inspector,
                     resumen_por_modelo, total_tarimas_liberadas,
-                    hoja_verde, hoja_amarilla, total_piezas_rechazadas
+                    hoja_verde, hoja_amarilla, total_piezas_rechazadas,
+                    hoja_blanca
                 )
                 st.session_state["ultimo_reporte_wa"] = msg_wa
                 
