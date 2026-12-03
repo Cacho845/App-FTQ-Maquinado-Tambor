@@ -149,6 +149,8 @@ DEFECTOS_OP60 = {
     "2646": "Falla en pintura"
 }
 
+NOMBRE_PARTE_CONTENCION = "CONTENCIÓN (10130746)"
+
 def obtener_fecha_y_turno_auto():
     ahora = datetime.now(ZONA_HORARIA_MX)
     hora_actual = ahora.time()
@@ -201,7 +203,7 @@ def construir_mensaje_whatsapp(fecha, turno, inspector, resumen_modelos, total_l
 
     lineas.extend([
         "",
-        f"\u2B1C *Contención Material Emplayado (Hoja Blanca):* {pzas_h_blanca} pzas"
+        f"\u2B1C *Contención 10130746 (Hoja Blanca):* {pzas_h_blanca} pzas"
     ])
         
     return "\n".join(lineas)
@@ -485,11 +487,11 @@ with col_ha:
     )
 
 st.markdown("---")
-st.markdown("#### ⬜ Actividad de Contención (Material Emplayado)")
+st.markdown("#### ⬜ Actividad de Contención (Material Emplayado - 10130746)")
 hoja_blanca = st.number_input(
     "Piezas colocadas con Hoja Blanca al final del turno:",
     min_value=0, value=0, step=1,
-    help="Conteo independiente de piezas inspeccionadas en contención de material emplayado listo para embarcar.",
+    help="Se registrará en una fila exclusiva como CONTENCIÓN (10130746).",
     key="cant_hoja_blanca"
 )
 
@@ -497,14 +499,14 @@ hoja_blanca = st.number_input(
 st.divider()
 st.subheader("5. Confirmar y Registrar en Google Sheets")
 
-# Si no hubo liberación de modelos pero sí se reportaron piezas de Hoja Blanca, crear fila de contención
-if len(registros_capturados) == 0 and hoja_blanca > 0:
+# Si se reportaron piezas de Hoja Blanca, añadir fila exclusiva para CONTENCIÓN (10130746)
+if hoja_blanca > 0:
     registros_capturados.append({
         "Fecha": fecha_reg,
         "Turno": turno_reg,
         "Inspector": inspector,
-        "#Parte": "CONTENCION",
-        "Pzas_x_Pallet": 0,
+        "#Parte": NOMBRE_PARTE_CONTENCION,
+        "Pzas_x_Pallet": CAPACIDAD_PALLET.get("10130746", 15),
         "Tarimas": 0,
         "1era revisión": 0,
         "2da revisión": 0,
@@ -527,16 +529,23 @@ elif defectos_pendientes:
 elif len(registros_capturados) == 0:
     st.info("💡 Ingresa al menos 1 tarima liberada, 1 rechazo o piezas de contención (Hoja Blanca) para registrar.")
 else:
-    # Hojas Verdes, Amarillas y Blancas se registran ÚNICAMENTE en la primera fila; 0 en el resto
-    for idx, r in enumerate(registros_capturados):
-        if idx == 0:
-            r["Hoja_Verde"] = hoja_verde
-            r["Hoja_Amarilla"] = hoja_amarilla
-            r["Hoja_Blanca"] = hoja_blanca
-        else:
+    # Asignar Hoja_Verde y Hoja_Amarilla SOLO en la primera fila distinta a CONTENCIÓN (10130746)
+    # y Hoja_Blanca SOLO en la fila exclusiva de CONTENCIÓN (10130746)
+    etiquetas_regulares_asignadas = False
+    for r in registros_capturados:
+        if r["#Parte"] == NOMBRE_PARTE_CONTENCION:
             r["Hoja_Verde"] = 0
             r["Hoja_Amarilla"] = 0
+            r["Hoja_Blanca"] = hoja_blanca
+        else:
             r["Hoja_Blanca"] = 0
+            if not etiquetas_regulares_asignadas:
+                r["Hoja_Verde"] = hoja_verde
+                r["Hoja_Amarilla"] = hoja_amarilla
+                etiquetas_regulares_asignadas = True
+            else:
+                r["Hoja_Verde"] = 0
+                r["Hoja_Amarilla"] = 0
 
     df_resumen = pd.DataFrame(registros_capturados)
     st.dataframe(df_resumen, use_container_width=True)
