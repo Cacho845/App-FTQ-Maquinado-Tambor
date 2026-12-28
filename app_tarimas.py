@@ -178,16 +178,27 @@ ENCABEZADOS_HOJA = [
 # FUNCIONES AUXILIARES
 # =========================================================
 def obtener_fecha_turno_hora():
-    """Turnos exactos sin tolerancia: T1 (09:00-16:59), T2 (17:00-23:59), T3 (00:00-08:59)."""
+    """
+    Turnos exactos:
+    - Turno 1: 07:00 a 14:59
+    - Turno 2: 15:00 a 22:29
+    - Turno 3: 22:30 a 06:59 (de 00:00 a 06:59 cuenta con la fecha en que inició el turno)
+    """
     ahora = datetime.now(ZONA_HORARIA_MX)
     hora_actual = ahora.time()
-    fecha_dt = ahora - timedelta(days=1) if hora_actual < dtime(9, 0) else ahora
-    fecha_str = fecha_dt.strftime("%d/%m/%Y")
     hora_str = ahora.strftime("%H:%M")
 
-    if dtime(9, 0) <= hora_actual < dtime(17, 0):
+    # Si es entre 00:00 y 06:59, la fecha operativa es la del día anterior
+    if hora_actual < dtime(7, 0):
+        fecha_dt = ahora - timedelta(days=1)
+    else:
+        fecha_dt = ahora
+
+    fecha_str = fecha_dt.strftime("%d/%m/%Y")
+
+    if dtime(7, 0) <= hora_actual < dtime(15, 0):
         turno = "1"
-    elif dtime(17, 0) <= hora_actual <= dtime(23, 59, 59):
+    elif dtime(15, 0) <= hora_actual < dtime(22, 30):
         turno = "2"
     else:
         turno = "3"
