@@ -98,7 +98,8 @@ CAPACIDAD_PALLET = {
     "10130748": 20,
     "10130746": 15,
     "10130752": 19,
-    "M0304": 20
+    "M0304": 20,
+    "653169": 20
 }
 
 INSPECTORES = [
@@ -484,7 +485,14 @@ with tab_reg:
     with c_rev:
         tipo_rev = st.radio("Revisión:", ["1ra Revisión", "2da Revisión"], horizontal=True, key="tipo_rev")
 
-    cantidad_pzas = st.number_input("Cantidad de piezas en la tarima", min_value=1, value=pzas_defecto, step=1, key="cant_pzas_tar")
+    # Key dinámica por modelo para que siempre cargue la cantidad por defecto del modelo elegido
+    cantidad_pzas = st.number_input(
+        "Cantidad de piezas en la tarima",
+        min_value=1,
+        value=pzas_defecto,
+        step=1,
+        key=f"cant_pzas_tar_{modelo_sel}"
+    )
 
     # --- CAPTURA O FOTO DEL CÓDIGO SAP (10 DÍGITOS) ---
     st.markdown("---")
