@@ -2,18 +2,33 @@ import streamlit as st
 import streamlit.components.v1 as components
 import pandas as pd
 import json
+import io
 import urllib.parse
 import gspread
 from google.oauth2.service_account import Credentials
 from datetime import datetime, time as dtime, timedelta
 from zoneinfo import ZoneInfo
 
-# =========================================================
-# CONFIGURACIÓN Y CATÁLOGOS DE PLANTA
-# =========================================================
-st.set_page_config(page_title="Liberación de Tarimas", page_icon="📦", layout="centered")
+# Librerías para PDF 4-en-1 y QR
+from reportlab.pdfgen import canvas
+from reportlab.lib.pagesizes import letter
+from reportlab.lib.units import mm
+from reportlab.lib.utils import ImageReader
+import qrcode
 
-# CSS: Desactiva eventos táctiles y selección directamente en el input oculto de los desplegables
+# Librería opcional para leer código de barras desde foto
+try:
+    from PIL import Image
+    from pyzbar.pyzbar import decode as zbar_decode
+    PYZBAR_DISPONIBLE = True
+except Exception:
+    PYZBAR_DISPONIBLE = False
+
+# =========================================================
+# CONFIGURACIÓN GENERAL Y BLOQUEO DE TECLADO MÓVIL
+# =========================================================
+st.set_page_config(page_title="Liberación Tarima x Tarima", page_icon="📦", layout="centered")
+
 st.markdown(
     """
     <style>
@@ -30,13 +45,11 @@ st.markdown(
     unsafe_allow_html=True
 )
 
-# JavaScript: Anula .focus() a nivel de prototipo en inputs de selectbox/multiselect para Android e iOS
 components.html(
     """
     <script>
     const doc = window.parent.document;
     const win = window.parent;
-
     if (!win._bloqueoNativoTeclado) {
         const origFocus = win.HTMLElement.prototype.focus;
         win.HTMLElement.prototype.focus = function() {
@@ -47,7 +60,6 @@ components.html(
             }
             return origFocus.apply(this, arguments);
         };
-
         const blindarInputs = () => {
             doc.querySelectorAll('div[data-baseweb="select"] input').forEach(inp => {
                 inp.setAttribute('readonly', 'readonly');
@@ -55,7 +67,6 @@ components.html(
                 inp.setAttribute('tabindex', '-1');
             });
         };
-
         const observer = new MutationObserver(blindarInputs);
         observer.observe(doc.body, { childList: true, subtree: true });
         blindarInputs();
@@ -67,10 +78,15 @@ components.html(
     width=0
 )
 
-# Zona horaria oficial para Pachuca, Hidalgo
+# =========================================================
+# CATÁLOGOS DE PLANTA
+# =========================================================
 ZONA_HORARIA_MX = ZoneInfo("America/Mexico_City")
+NOMBRE_HOJA_NUEVA = "Tarima_x_Tarima"
+NOMBRE_PARTE_CONTENCION = "CONTENCIÓN (10130746)"
 
-# Capacidad fija de piezas por pallet por modelo
+LINEAS = ["1", "2", "3A", "3B"]
+
 CAPACIDAD_PALLET = {
     "107150": 20,
     "107453": 20,
@@ -97,7 +113,6 @@ INSPECTORES = [
     "Otro"
 ]
 
-# Códigos de defecto ordenados numéricamente
 DEFECTOS_OP60 = {
     "1601": "Marca de pintura (Molde de fundición)",
     "1602": "Fracturas/Uniones",
@@ -149,29 +164,166 @@ DEFECTOS_OP60 = {
     "2651": "Marcaje de fecha juliana encimado"
 }
 
-NOMBRE_PARTE_CONTENCION = "CONTENCIÓN (10130746)"
+ENCABEZADOS_HOJA = [
+    "Fecha", "Turno", "Inspector", "#Parte", "Pzas_x_Pallet",
+    "Tarimas", "1era revisión", "2da revisión", "Rechazado",
+    "Descripcion_Defecto", "Cod_Defecto", "Hoja_Verde", "Hoja_Amarilla",
+    "Hoja_Blanca", "Hora", "Linea", "Material_Doc_SAP", "Estatus_Final",
+    "CHK_NP_Unico", "CHK_NP_Estampado", "CHK_Inhibidor", "CHK_Dimensional",
+    "CHK_Visual_Maq_Fund", "CHK_Visual_Pintura", "CHK_Estiba_Pack", "Comentarios"
+]
 
-def obtener_fecha_y_turno_auto():
+# =========================================================
+# FUNCIONES AUXILIARES
+# =========================================================
+def obtener_fecha_turno_hora():
     ahora = datetime.now(ZONA_HORARIA_MX)
     hora_actual = ahora.time()
-    
-    # REGLA DÍA OPERATIVO: De 00:00 a 08:59 hrs la fecha pertenece al día operativo anterior
-    if hora_actual < dtime(9, 0):
-        fecha_dt = ahora - timedelta(days=1)
-    else:
-        fecha_dt = ahora
-        
-    fecha_formateada = fecha_dt.strftime("%d/%m/%Y")
-    
-    # REGLA DE TURNO CON VENTANA DE TOLERANCIA
+    fecha_dt = ahora - timedelta(days=1) if hora_actual < dtime(9, 0) else ahora
+    fecha_str = fecha_dt.strftime("%d/%m/%Y")
+    hora_str = ahora.strftime("%H:%M")
+
     if dtime(9, 0) <= hora_actual < dtime(17, 0):
         turno = "1"
     elif dtime(17, 0) <= hora_actual or hora_actual < dtime(0, 30):
         turno = "2"
     else:
         turno = "3"
-        
-    return fecha_formateada, turno
+
+    return fecha_str, turno, hora_str
+
+def generar_pdf_etiquetas_4_en_1(lista_etiquetas):
+    """Genera un PDF tamaño Carta con hasta 4 etiquetas F-QA-04-010-Rev B en cuadrícula 2x2."""
+    buffer = io.BytesIO()
+    c = canvas.Canvas(buffer, pagesize=letter)
+    page_w, page_h = letter  # 215.9 x 279.4 mm
+
+    margen_x = 6 * mm
+    margen_y = 6 * mm
+    ancho_etq = (page_w - 2 * margen_x) / 2
+    alto_etq = (page_h - 2 * margen_y) / 2
+
+    # Líneas punteadas de corte al centro
+    c.setDash(3, 3)
+    c.setStrokeColorRGB(0.5, 0.5, 0.5)
+    c.line(page_w / 2, 0, page_w / 2, page_h)
+    c.line(0, page_h / 2, page_w, page_h / 2)
+    c.setDash()
+    c.setStrokeColorRGB(0, 0, 0)
+
+    posiciones = [
+        (margen_x, page_h - margen_y - alto_etq),                  # Superior izquierda
+        (margen_x + ancho_etq, page_h - margen_y - alto_etq),      # Superior derecha
+        (margen_x, margen_y),                                      # Inferior izquierda
+        (margen_x + ancho_etq, margen_y)                           # Inferior derecha
+    ]
+
+    for i, etq in enumerate(lista_etiquetas[:4]):
+        x0, y0 = posiciones[i]
+        pad = 3 * mm
+        w = ancho_etq - 2 * pad
+        h = alto_etq - 2 * pad
+        x = x0 + pad
+        y = y0 + pad
+
+        # Marco exterior
+        c.setLineWidth(1.2)
+        c.rect(x, y, w, h)
+
+        # Encabezado: Marca + Título + Línea
+        c.setFont("Helvetica-BoldOblique", 8)
+        c.drawString(x + 3 * mm, y + h - 7 * mm, "MAT FOUNDRY")
+        c.setFont("Helvetica", 6)
+        c.drawString(x + 3 * mm, y + h - 9.8 * mm, "MEXICO")
+
+        c.setFont("Helvetica-Bold", 11)
+        c.drawCentredString(x + w * 0.56, y + h - 8.5 * mm, "PRODUCTO APROBADO")
+
+        c.setFont("Helvetica-Bold", 8)
+        c.drawString(x + w - 24 * mm, y + h - 14.5 * mm, f"Línea: {etq['linea']}")
+        c.line(x + w - 15 * mm, y + h - 15.2 * mm, x + w - 3 * mm, y + h - 15.2 * mm)
+
+        # Fecha / Turno
+        c.setFont("Helvetica-Bold", 8)
+        c.drawString(x + 4 * mm, y + h - 22 * mm, f"Fecha:  {etq['fecha']}")
+        c.line(x + 15 * mm, y + h - 23 * mm, x + w * 0.58, y + h - 23 * mm)
+
+        c.drawString(x + w * 0.65, y + h - 22 * mm, f"TURNO: {etq['turno']}")
+        c.line(x + w * 0.77, y + h - 23 * mm, x + w - 4 * mm, y + h - 23 * mm)
+
+        # No. Parte / Hora
+        c.drawString(x + 4 * mm, y + h - 31 * mm, f"No. PARTE:  {etq['modelo']}")
+        c.line(x + 21 * mm, y + h - 32 * mm, x + w * 0.58, y + h - 32 * mm)
+
+        c.drawString(x + w * 0.65, y + h - 31 * mm, f"HORA: {etq['hora']}")
+        c.line(x + w * 0.75, y + h - 32 * mm, x + w - 4 * mm, y + h - 32 * mm)
+
+        # Óvalos Fundición / Maquinado
+        c.setFont("Helvetica-Bold", 7)
+        c.drawString(x + 4 * mm, y + h - 41 * mm, "PIEZA FUNDICIÓN / CASTING")
+        c.ellipse(x + 42 * mm, y + h - 42.5 * mm, x + 50 * mm, y + h - 37.5 * mm, fill=0)
+
+        c.drawString(x + 54 * mm, y + h - 41 * mm, "PIEZA MAQUINADA")
+        c.ellipse(x + 79 * mm, y + h - 42.5 * mm, x + 87 * mm, y + h - 37.5 * mm, fill=1)
+
+        # Recuadro Cantidad de Piezas y Lote/Colada
+        c.setFont("Helvetica-Bold", 7.5)
+        c.drawString(x + 4 * mm, y + h - 55 * mm, "CANTIDAD DE PIEZAS:")
+        c.rect(x + 34 * mm, y + h - 61 * mm, 24 * mm, 13 * mm)
+        c.setFont("Helvetica-Bold", 16)
+        c.drawCentredString(x + 46 * mm, y + h - 56.5 * mm, str(etq["cantidad"]))
+
+        c.setFont("Helvetica-Bold", 7)
+        c.drawString(x + 60 * mm, y + h - 55 * mm, "LOTE/SAP:")
+        c.rect(x + 60 * mm, y + h - 65 * mm, w - 63 * mm, 8.5 * mm)
+        c.setFont("Helvetica-Bold", 7.5)
+        c.drawCentredString(x + 60 * mm + (w - 63 * mm) / 2, y + h - 62 * mm, etq["material_doc"])
+
+        # Código QR con toda la información de trazabilidad
+        qr_data = f"{etq['modelo']}|{etq['cantidad']}|T{etq['turno']}|L{etq['linea']}|{etq['fecha']} {etq['hora']}|SAP:{etq['material_doc']}|{etq['inspector']}"
+        qr_img = qrcode.make(qr_data)
+        qr_buf = io.BytesIO()
+        qr_img.save(qr_buf, format="PNG")
+        qr_buf.seek(0)
+        c.drawImage(ImageReader(qr_buf), x + w - 26 * mm, y + 18 * mm, width=22 * mm, height=22 * mm)
+
+        # Comentarios
+        c.setFont("Helvetica-Bold", 7)
+        c.drawString(x + 4 * mm, y + 32 * mm, "COMENTARIOS:")
+        coment = (etq.get("comentarios") or "").strip()
+        c.setFont("Helvetica", 7)
+        c.drawString(x + 4 * mm, y + 27 * mm, coment[:42])
+        c.line(x + 4 * mm, y + 25.5 * mm, x + w - 29 * mm, y + 25.5 * mm)
+        c.drawString(x + 4 * mm, y + 21 * mm, f"Mat. Doc SAP: {etq['material_doc']}")
+        c.line(x + 4 * mm, y + 19.5 * mm, x + w - 29 * mm, y + 19.5 * mm)
+
+        # Firma Inspector y pie de formato
+        c.setFont("Helvetica-Bold", 7.5)
+        c.drawString(x + 4 * mm, y + 11 * mm, "INSPECTOR DE CALIDAD:")
+        c.setFont("Helvetica", 8)
+        c.drawString(x + 38 * mm, y + 11 * mm, etq["inspector"])
+        c.line(x + 36 * mm, y + 9.5 * mm, x + w - 4 * mm, y + 9.5 * mm)
+
+        c.setFont("Helvetica-Bold", 6)
+        c.drawCentredString(x + w * 0.62, y + 6.5 * mm, "NOMBRE Y FIRMA")
+        c.drawRightString(x + w - 3 * mm, y + 2.5 * mm, "F-QA-04-010-Rev B")
+
+    c.showPage()
+    c.save()
+    buffer.seek(0)
+    return buffer.getvalue()
+
+def leer_codigo_de_barras(uploaded_img):
+    if not PYZBAR_DISPONIBLE or uploaded_img is None:
+        return None
+    try:
+        img = Image.open(uploaded_img)
+        resultados = zbar_decode(img)
+        if resultados:
+            return resultados[0].data.decode("utf-8").strip()
+    except Exception:
+        return None
+    return None
 
 def construir_mensaje_whatsapp(fecha, turno, inspector, resumen_modelos, total_lib, h_verde, h_amarilla, total_pzas_rech, tarimas_h_blanca):
     lineas = [
@@ -179,12 +331,9 @@ def construir_mensaje_whatsapp(fecha, turno, inspector, resumen_modelos, total_l
         f"\U0001F4C5 *Fecha:* {fecha} | \U0001F552 *Turno:* {turno}",
         f"\U0001F477 *Inspector:* {inspector}"
     ]
-    
+
     if resumen_modelos:
-        lineas.extend([
-            "",
-            "\U0001F4CB *Tarimas Liberadas por Modelo:*"
-        ])
+        lineas.extend(["", "\U0001F4CB *Tarimas Liberadas por Modelo:*"])
         for mod, datos in resumen_modelos.items():
             if datos["tarimas_lib"] > 0:
                 lineas.append(f"\u25AA *#{mod}:* {datos['tarimas_lib']} tarimas ({datos['pzas_lib']} pzas)")
@@ -194,418 +343,342 @@ def construir_mensaje_whatsapp(fecha, turno, inspector, resumen_modelos, total_l
     lineas.extend([
         "",
         f"\u2705 *Total Tarimas Liberadas:* {total_lib}",
-        f"\U0001F7E2 *Hojas Verdes:* {h_verde}",
-        f"\U0001F7E1 *Hojas Amarillas:* {h_amarilla}"
+        f"\U0001F7E2 *Hojas Verdes (Pend. SAP):* {h_verde}",
+        f"\U0001F7E1 *Hojas Amarillas (Pend. Corrección):* {h_amarilla}"
     ])
-    
+
     if total_pzas_rech > 0:
-        lineas.append(f"\u26A0 *Total Piezas Rechazadas:* {total_pzas_rech}")
+        lineas.append(f"\u26A0 *Total Piezas Retorno/Rechazo:* {total_pzas_rech}")
 
     lineas.extend([
         "",
         f"\u2B1C *Contención 10130746 (Hoja Blanca):* {tarimas_h_blanca} tarimas"
     ])
-        
     return "\n".join(lineas)
 
 # =========================================================
-# CONEXIÓN OPTIMIZADA A GOOGLE SHEETS (8 HORAS EN CACHÉ)
+# CONEXIÓN A GOOGLE SHEETS (PESTAÑA Tarima_x_Tarima)
 # =========================================================
 @st.cache_resource(ttl=28800)
-def conectar_google_sheets():
+def conectar_hoja_tarima_x_tarima():
     SPREADSHEET_ID_TARIMAS = st.secrets["SPREADSHEET_ID_TARIMAS"]
     gcp_data = st.secrets["GCP_SERVICE_ACCOUNT"]
-    
-    if isinstance(gcp_data, str):
-        GCP_CREDS = json.loads(gcp_data)
-    else:
-        GCP_CREDS = dict(gcp_data)
+    GCP_CREDS = json.loads(gcp_data) if isinstance(gcp_data, str) else dict(gcp_data)
 
     scopes = ["https://www.googleapis.com/auth/spreadsheets"]
     credentials = Credentials.from_service_account_info(GCP_CREDS, scopes=scopes)
     gc = gspread.authorize(credentials)
-    return gc.open_by_key(SPREADSHEET_ID_TARIMAS).sheet1
+    wb = gc.open_by_key(SPREADSHEET_ID_TARIMAS)
+
+    try:
+        ws = wb.worksheet(NOMBRE_HOJA_NUEVA)
+    except gspread.WorksheetNotFound:
+        ws = wb.add_worksheet(title=NOMBRE_HOJA_NUEVA, rows=5000, cols=len(ENCABEZADOS_HOJA))
+        ws.append_row(ENCABEZADOS_HOJA, value_input_option="USER_ENTERED")
+    return ws
 
 try:
-    sheet = conectar_google_sheets()
+    sheet = conectar_hoja_tarima_x_tarima()
 except Exception as e:
     st.error(f"⚠️ Error al conectar con Google Sheets: {e}")
     st.stop()
 
+# Inicializar cola de impresión en sesión
+if "cola_etiquetas" not in st.session_state:
+    st.session_state["cola_etiquetas"] = []
+
 # =========================================================
-# INTERFAZ DE USUARIO
+# INTERFAZ PRINCIPAL
 # =========================================================
-st.title("📦 Registro de Liberación de Tarimas")
-st.caption("Captura rápida para inspectores de calidad")
+st.title("📦 Liberación Tarima x Tarima")
+st.caption("Trazabilidad SAP + Checklist F-QA-04-010-Rev B + Impresión 4 en 1")
 
-# 1. INFORMACIÓN GENERAL
-st.subheader("1. Información General")
+tab_reg, tab_cont, tab_cierre = st.tabs([
+    "📋 1. Registrar Tarima",
+    "⬜ 2. Contención (Hoja Blanca)",
+    "📲 3. Cierre de Turno / WhatsApp"
+])
 
-col_insp, col_modo = st.columns(2)
-with col_insp:
-    inspector = st.selectbox("Inspector de Calidad", INSPECTORES)
-    if inspector == "Otro":
-        inspector = st.text_input("Escribe tu nombre:")
+# =========================================================
+# PESTAÑA 1: REGISTRO INDIVIDUAL DE TARIMA
+# =========================================================
+with tab_reg:
+    c_i1, c_i2 = st.columns(2)
+    with c_i1:
+        inspector = st.selectbox("Inspector de Calidad", INSPECTORES, key="insp_reg")
+        if inspector == "Otro":
+            inspector = st.text_input("Escribe tu nombre:", key="insp_otro")
+    with c_i2:
+        linea = st.selectbox("Línea", LINEAS, key="linea_reg")
 
-with col_modo:
-    modo_tiempo = st.radio(
-        "Modo Fecha y Turno:",
-        ["⚡ Automático (Ahora)", "✏️ Manual (Extemporáneo)"],
-        horizontal=True
-    )
+    fecha_reg, turno_reg, hora_reg = obtener_fecha_turno_hora()
+    st.info(f"📅 **Fecha:** `{fecha_reg}` | 🕒 **Turno:** `{turno_reg}` | ⏰ **Hora:** `{hora_reg}`")
 
-if modo_tiempo == "⚡ Automático (Ahora)":
-    fecha_reg, turno_reg = obtener_fecha_y_turno_auto()
-    st.info(f"📅 **Fecha Operativa:** `{fecha_reg}` | 🕒 **Turno Detectado:** `{turno_reg}`")
-else:
-    col_f, col_t = st.columns(2)
-    with col_f:
-        fecha_input = st.date_input(
-            "Fecha de Inspección", 
-            value=datetime.now(ZONA_HORARIA_MX),
-            format="DD/MM/YYYY"
-        )
-        fecha_reg = fecha_input.strftime("%d/%m/%Y")
-    with col_t:
-        turno_reg = st.selectbox("Turno", ["1", "2", "3"])
-
-st.divider()
-
-# 2. SELECCIÓN DE MODELOS LIBERADOS
-st.subheader("2. Selecciona los Números de Parte Inspeccionados")
-opciones_modelos = list(CAPACIDAD_PALLET.keys()) + ["Otro"]
-modelos_seleccionados = st.multiselect(
-    "Puedes elegir varios modelos a la vez (o dejar vacío si solo reportas Hoja Blanca):",
-    options=opciones_modelos,
-    placeholder="Toca aquí para elegir números de parte..."
-)
-
-# Manejo de modelo personalizado ("Otro")
-modelos_activos = []
-capacidad_dinamica = dict(CAPACIDAD_PALLET)
-
-for mod in modelos_seleccionados:
-    if mod == "Otro":
-        c_otro_mod, c_otro_cap = st.columns([1.5, 1])
-        with c_otro_mod:
-            nuevo_modelo = st.text_input("Escribe el nuevo # de Parte:", key="nuevo_modelo_txt").strip().upper()
-        with c_otro_cap:
-            nueva_cap = st.number_input("Pzas por pallet:", min_value=1, value=20, step=1, key="nueva_cap_num")
-        if nuevo_modelo:
-            capacidad_dinamica[nuevo_modelo] = nueva_cap
-            if nuevo_modelo not in modelos_activos:
-                modelos_activos.append(nuevo_modelo)
-    else:
-        if mod not in modelos_activos:
-            modelos_activos.append(mod)
-
-# 3. CAPTURA DETALLADA POR MODELO
-registros_capturados = []
-resumen_por_modelo = {}
-total_tarimas_liberadas = 0
-total_piezas_rechazadas = 0
-
-if modelos_activos:
-    st.divider()
-    st.subheader("3. Conteo de Tarimas y Rechazos por Modelo")
-
-    for modelo in modelos_activos:
-        cap_pzas = capacidad_dinamica[modelo]
-        resumen_por_modelo[modelo] = {"tarimas_lib": 0, "pzas_lib": 0, "pzas_rech": 0}
-        
-        with st.expander(f"📌 **Modelo #{modelo}** ({cap_pzas} pzas/pallet)", expanded=True):
-            col_t1, col_t2 = st.columns(2)
-            
-            with col_t1:
-                t_paso1 = st.number_input(
-                    f"Tarimas Pasaron 1ra Rev. ({modelo})",
-                    min_value=0, value=0, step=1, key=f"t1_{modelo}"
-                )
-            with col_t2:
-                t_paso2 = st.number_input(
-                    f"Tarimas Pasaron 2da Rev. ({modelo})",
-                    min_value=0, value=0, step=1, key=f"t2_{modelo}"
-                )
-
-            tarimas_lib_modelo = t_paso1 + t_paso2
-            total_tarimas_liberadas += tarimas_lib_modelo
-            resumen_por_modelo[modelo]["tarimas_lib"] = tarimas_lib_modelo
-            resumen_por_modelo[modelo]["pzas_lib"] = tarimas_lib_modelo * cap_pzas
-
-            # --- SECCIÓN DE RECHAZOS (POR PIEZAS POR DEFECTO O POR TARIMAS) ---
-            st.markdown("---")
-            col_r_modo, col_r_cant = st.columns([1.2, 1])
-            
-            with col_r_modo:
-                unidad_rechazo = st.radio(
-                    f"Captura de rechazo ({modelo}):",
-                    ["🔢 Por Piezas", "📦 Por Tarimas"],
-                    horizontal=True,
-                    key=f"unidad_rech_{modelo}"
-                )
-
-            # OPCIÓN A: RECHAZO POR PIEZAS
-            if unidad_rechazo == "🔢 Por Piezas":
-                with col_r_cant:
-                    num_lotes_def = st.number_input(
-                        "¿Cuántos defectos distintos hubo?",
-                        min_value=0, value=0, step=1,
-                        help="Deja en 0 si no hubo piezas rechazadas. Pon 1 si todas las piezas rechazadas tienen el mismo defecto.",
-                        key=f"lotes_def_{modelo}"
-                    )
-
-                if num_lotes_def > 0:
-                    st.warning(f"⚠️ Captura la cantidad de piezas y el defecto para **{modelo}**:")
-                    for i in range(1, num_lotes_def + 1):
-                        c_pzas, c_cod = st.columns([1, 2])
-                        with c_pzas:
-                            pzas_rech_lote = st.number_input(
-                                f"Piezas Rechazadas #{i}",
-                                min_value=1, value=1, step=1,
-                                key=f"pzas_r_{modelo}_{i}"
-                            )
-                        with c_cod:
-                            cod_def = st.selectbox(
-                                f"Defecto #{i} ({modelo})",
-                                options=[""] + list(DEFECTOS_OP60.keys()),
-                                format_func=lambda x: f"{x} - {DEFECTOS_OP60[x]}" if x in DEFECTOS_OP60 else "Selecciona defecto...",
-                                key=f"def_pzas_{modelo}_{i}"
-                            )
-                        
-                        cod_num = cod_def if cod_def else "Sin seleccionar"
-                        desc_def = DEFECTOS_OP60.get(cod_def, "Sin seleccionar") if cod_def else "Sin seleccionar"
-                        
-                        resumen_por_modelo[modelo]["pzas_rech"] += pzas_rech_lote
-                        total_piezas_rechazadas += pzas_rech_lote
-
-                        registros_capturados.append({
-                            "Fecha": fecha_reg,
-                            "Turno": turno_reg,
-                            "Inspector": inspector,
-                            "#Parte": modelo,
-                            "Pzas_x_Pallet": cap_pzas,
-                            "Tarimas": 0,
-                            "1era revisión": 0,
-                            "2da revisión": 0,
-                            "Rechazado": pzas_rech_lote,
-                            "Descripcion_Defecto": desc_def,
-                            "Cod_Defecto": cod_num
-                        })
-
-            # OPCIÓN B: RECHAZO POR TARIMAS COMPLETAS
-            else:
-                with col_r_cant:
-                    t_rech = st.number_input(
-                        f"Tarimas Rechazadas ({modelo})",
-                        min_value=0, value=0, step=1,
-                        key=f"tr_{modelo}"
-                    )
-
-                if t_rech > 0:
-                    st.warning(f"⚠️ Asigna el código de defecto para las **{t_rech}** tarima(s) rechazada(s):")
-                    for i in range(1, t_rech + 1):
-                        cod_def = st.selectbox(
-                            f"Código de Defecto - Tarima Rechazada #{i} ({modelo})",
-                            options=[""] + list(DEFECTOS_OP60.keys()),
-                            format_func=lambda x: f"{x} - {DEFECTOS_OP60[x]}" if x in DEFECTOS_OP60 else "Selecciona defecto...",
-                            key=f"def_tar_{modelo}_{i}"
-                        )
-                        cod_num = cod_def if cod_def else "Sin seleccionar"
-                        desc_def = DEFECTOS_OP60.get(cod_def, "Sin seleccionar") if cod_def else "Sin seleccionar"
-                        
-                        resumen_por_modelo[modelo]["pzas_rech"] += cap_pzas
-                        total_piezas_rechazadas += cap_pzas
-
-                        registros_capturados.append({
-                            "Fecha": fecha_reg,
-                            "Turno": turno_reg,
-                            "Inspector": inspector,
-                            "#Parte": modelo,
-                            "Pzas_x_Pallet": cap_pzas,
-                            "Tarimas": 1,
-                            "1era revisión": 0,
-                            "2da revisión": 0,
-                            "Rechazado": cap_pzas,
-                            "Descripcion_Defecto": desc_def,
-                            "Cod_Defecto": cod_num
-                        })
-
-            # 1. Fila para Aceptadas en 1ra Revisión
-            if t_paso1 > 0:
-                registros_capturados.append({
-                    "Fecha": fecha_reg,
-                    "Turno": turno_reg,
-                    "Inspector": inspector,
-                    "#Parte": modelo,
-                    "Pzas_x_Pallet": cap_pzas,
-                    "Tarimas": t_paso1,
-                    "1era revisión": t_paso1 * cap_pzas,
-                    "2da revisión": 0,
-                    "Rechazado": 0,
-                    "Descripcion_Defecto": "N/A",
-                    "Cod_Defecto": "N/A"
-                })
-
-            # 2. Fila para Aceptadas en 2da Revisión
-            if t_paso2 > 0:
-                registros_capturados.append({
-                    "Fecha": fecha_reg,
-                    "Turno": turno_reg,
-                    "Inspector": inspector,
-                    "#Parte": modelo,
-                    "Pzas_x_Pallet": cap_pzas,
-                    "Tarimas": t_paso2,
-                    "1era revisión": 0,
-                    "2da revisión": t_paso2 * cap_pzas,
-                    "Rechazado": 0,
-                    "Descripcion_Defecto": "N/A",
-                    "Cod_Defecto": "N/A"
-                })
-
-# 4. RESUMEN DE LIBERACIÓN, ETIQUETADO Y CONTENCIÓN (HOJA BLANCA)
-st.divider()
-st.subheader("4. Etiquetado de Liberación y Contención")
-
-col_tot, col_hv, col_ha = st.columns(3)
-with col_tot:
-    st.metric(
-        label="📦 Total Tarimas Liberadas",
-        value=f"{total_tarimas_liberadas}",
-        help="Suma automática de tarimas aprobadas en 1ra y 2da revisión."
-    )
-with col_hv:
-    hoja_verde = st.number_input(
-        "🟢 Con Hoja Verde",
-        min_value=0, value=0, step=1,
-        key="cant_hoja_verde"
-    )
-with col_ha:
-    hoja_amarilla = st.number_input(
-        "🟡 Con Hoja Amarilla",
-        min_value=0, value=0, step=1,
-        key="cant_hoja_amarilla"
-    )
-
-st.markdown("---")
-st.markdown("#### ⬜ Actividad de Contención (Material Emplayado - 10130746)")
-hoja_blanca = st.number_input(
-    "Tarimas colocadas con Hoja Blanca al final del turno (1 hoja = 1 tarima):",
-    min_value=0, value=0, step=1,
-    help="Se registrará en una fila exclusiva como CONTENCIÓN (10130746).",
-    key="cant_hoja_blanca"
-)
-
-# 5. CONFIRMACIÓN Y GUARDADO
-st.divider()
-st.subheader("5. Confirmar y Registrar en Google Sheets")
-
-# Si se reportaron tarimas de Hoja Blanca, añadir fila exclusiva para CONTENCIÓN (10130746)
-if hoja_blanca > 0:
-    registros_capturados.append({
-        "Fecha": fecha_reg,
-        "Turno": turno_reg,
-        "Inspector": inspector,
-        "#Parte": NOMBRE_PARTE_CONTENCION,
-        "Pzas_x_Pallet": CAPACIDAD_PALLET.get("10130746", 15),
-        "Tarimas": hoja_blanca,
-        "1era revisión": 0,
-        "2da revisión": 0,
-        "Rechazado": 0,
-        "Descripcion_Defecto": "N/A",
-        "Cod_Defecto": "N/A"
-    })
-
-defectos_pendientes = any(
-    r["Rechazado"] > 0 and (r["Cod_Defecto"] == "Sin seleccionar" or r["Descripcion_Defecto"] == "Sin seleccionar")
-    for r in registros_capturados
-)
-
-if inspector == "Seleccionar..." or not inspector.strip():
-    st.error("⚠️ Por favor selecciona tu nombre de inspector en la Sección 1 antes de guardar.")
-elif "Otro" in modelos_seleccionados and not any(m not in CAPACIDAD_PALLET for m in modelos_activos):
-    st.error("⚠️ Escribe el nuevo número de parte en la Sección 2 antes de continuar.")
-elif defectos_pendientes:
-    st.error("⚠️ Asigna el código de defecto para todos los rechazos capturados antes de enviar.")
-elif len(registros_capturados) == 0:
-    st.info("💡 Ingresa al menos 1 tarima liberada, 1 rechazo o tarimas de contención (Hoja Blanca) para registrar.")
-else:
-    # Asignar Hoja_Verde y Hoja_Amarilla SOLO en la primera fila distinta a CONTENCIÓN (10130746)
-    # y Hoja_Blanca SOLO en la fila exclusiva de CONTENCIÓN (10130746)
-    etiquetas_regulares_asignadas = False
-    for r in registros_capturados:
-        if r["#Parte"] == NOMBRE_PARTE_CONTENCION:
-            r["Hoja_Verde"] = 0
-            r["Hoja_Amarilla"] = 0
-            r["Hoja_Blanca"] = hoja_blanca
+    c_mod, c_rev = st.columns([1.4, 1])
+    with c_mod:
+        opciones_mod = list(CAPACIDAD_PALLET.keys()) + ["Otro"]
+        modelo_sel = st.selectbox("Número de Parte", opciones_mod, key="mod_reg")
+        if modelo_sel == "Otro":
+            modelo = st.text_input("Nuevo # de Parte:", key="mod_otro").strip().upper()
+            pzas_defecto = st.number_input("Capacidad del pallet:", min_value=1, value=20, step=1, key="cap_otro")
         else:
-            r["Hoja_Blanca"] = 0
-            if not etiquetas_regulares_asignadas:
-                r["Hoja_Verde"] = hoja_verde
-                r["Hoja_Amarilla"] = hoja_amarilla
-                etiquetas_regulares_asignadas = True
+            modelo = modelo_sel
+            pzas_defecto = CAPACIDAD_PALLET[modelo_sel]
+    with c_rev:
+        tipo_rev = st.radio("Revisión:", ["1ra Revisión", "2da Revisión"], horizontal=True, key="tipo_rev")
+
+    cantidad_pzas = st.number_input("Cantidad de piezas en la tarima", min_value=1, value=pzas_defecto, step=1, key="cant_pzas_tar")
+
+    # --- ESCANEO DE CÓDIGO SAP (10 DÍGITOS) ---
+    st.markdown("---")
+    st.markdown("#### 📷 Material doc. No (SAP - 10 dígitos)")
+
+    if PYZBAR_DISPONIBLE:
+        foto_sap = st.camera_input("Toma foto al código de barras de la hoja de SAP (opcional)", key="cam_sap")
+        if foto_sap is not None:
+            codigo_leido = leer_codigo_de_barras(foto_sap)
+            if codigo_leido:
+                solo_digitos = "".join(ch for ch in codigo_leido if ch.isdigit())
+                st.session_state["sap_doc_input"] = solo_digitos[:10]
+                st.success(f"✅ Código detectado: `{solo_digitos[:10]}`")
             else:
-                r["Hoja_Verde"] = 0
-                r["Hoja_Amarilla"] = 0
+                st.warning("No se pudo leer el código en la foto. Puedes escribirlo abajo.")
 
-    df_resumen = pd.DataFrame(registros_capturados)
-    st.dataframe(df_resumen, use_container_width=True)
+    material_doc = st.text_input(
+        "Número de Material Doc. SAP (exactamente 10 dígitos):",
+        max_chars=10,
+        key="sap_doc_input",
+        placeholder="Ej. 4901234567"
+    ).strip()
 
-    if st.button("🚀 Registrar Liberaciones", type="primary", use_container_width=True):
-        with st.spinner("Guardando registros en Google Sheets..."):
-            try:
-                filas_insertar = []
-                for r in registros_capturados:
-                    fila = [
-                        r["Fecha"],
-                        r["Turno"],
-                        r["Inspector"],
-                        r["#Parte"],
-                        r["Pzas_x_Pallet"],
-                        r["Tarimas"],
-                        r["1era revisión"],
-                        r["2da revisión"],
-                        r["Rechazado"],
-                        r["Descripcion_Defecto"],
-                        r["Cod_Defecto"],
-                        r["Hoja_Verde"],
-                        r["Hoja_Amarilla"],
-                        r["Hoja_Blanca"]
-                    ]
-                    filas_insertar.append(fila)
+    # --- CHECKLIST DE 7 PUNTOS ---
+    st.markdown("---")
+    st.markdown("#### ✅ Checklist de Liberación")
+    marcar_todo = st.toggle("Marcar todo OK", value=False, key="toggle_todo_ok")
 
-                sheet.append_rows(
-                    filas_insertar,
-                    value_input_option="USER_ENTERED",
-                    table_range="A1"
-                )
-                
-                msg_wa = construir_mensaje_whatsapp(
-                    fecha_reg, turno_reg, inspector,
-                    resumen_por_modelo, total_tarimas_liberadas,
-                    hoja_verde, hoja_amarilla, total_piezas_rechazadas,
-                    hoja_blanca
-                )
-                st.session_state["ultimo_reporte_wa"] = msg_wa
-                
-                st.balloons()
-                st.success("✅ ¡Registros guardados exitosamente en Google Sheets!")
-            except Exception as e:
-                st.error(f"Error al guardar los datos: {e}")
+    chk1 = st.checkbox("1. Número de parte único en tarima (Sin mezcla)", value=marcar_todo, key="chk1")
+    chk2 = st.checkbox("2. Coincidencia de NP estampado vs Rotulado", value=marcar_todo, key="chk2")
+    chk3 = st.checkbox("3. Cubierta completa de inhibidor Corrosión", value=marcar_todo, key="chk3")
+    chk4 = st.checkbox("4. Dimensional dentro de especificación", value=marcar_todo, key="chk4")
+    chk5 = st.checkbox("5. Visual: Maquinado / fundición OK", value=marcar_todo, key="chk5")
+    chk6 = st.checkbox("6. Visual pintura en óptimas condiciones", value=marcar_todo, key="chk6")
+    chk7 = st.checkbox('7. Estiba segura y "Estándar Pack"', value=marcar_todo, key="chk7")
 
-# Mostrar bloque de envío a WhatsApp una vez guardado el registro
-if "ultimo_reporte_wa" in st.session_state:
+    st.markdown("---")
+    estatus_final = st.radio("Estatus Final de la Tarima:", ["OK", "Retorno"], horizontal=True, key="estatus_final")
+
+    cod_def_sel = "N/A"
+    desc_def_sel = "N/A"
+    if estatus_final == "Retorno":
+        cod_sel = st.selectbox(
+            "Código de Defecto (Retorno):",
+            options=[""] + list(DEFECTOS_OP60.keys()),
+            format_func=lambda x: f"{x} - {DEFECTOS_OP60[x]}" if x in DEFECTOS_OP60 else "Selecciona defecto...",
+            key="def_retorno"
+        )
+        cod_def_sel = cod_sel if cod_sel else "Sin seleccionar"
+        desc_def_sel = DEFECTOS_OP60.get(cod_sel, "Sin seleccionar") if cod_sel else "Sin seleccionar"
+
+    comentarios = st.text_input("Comentarios (opcional):", key="coment_tar")
+
+    if st.button("🚀 Guardar Tarima y Agregar Etiqueta", type="primary", use_container_width=True):
+        if inspector == "Seleccionar..." or not inspector.strip():
+            st.error("⚠️ Selecciona tu nombre de inspector.")
+        elif not modelo:
+            st.error("⚠️ Especifica el número de parte.")
+        elif len(material_doc) != 10 or not material_doc.isdigit():
+            st.error("⚠️ El Material doc. No de SAP debe tener exactamente 10 dígitos numéricos.")
+        elif estatus_final == "Retorno" and cod_def_sel == "Sin seleccionar":
+            st.error("⚠️ Selecciona un código de defecto para el estatus Retorno.")
+        else:
+            with st.spinner("Validando y guardando en Google Sheets..."):
+                try:
+                    # Validar duplicado de Material doc. No
+                    col_sap = sheet.col_values(17)  # Columna Q: Material_Doc_SAP
+                    if material_doc in col_sap:
+                        st.error(f"⛔ El Material doc. No `{material_doc}` ya fue registrado anteriormente. Verifica para evitar duplicados.")
+                    else:
+                        rev1 = cantidad_pzas if (estatus_final == "OK" and tipo_rev == "1ra Revisión") else 0
+                        rev2 = cantidad_pzas if (estatus_final == "OK" and tipo_rev == "2da Revisión") else 0
+                        rech = cantidad_pzas if estatus_final == "Retorno" else 0
+
+                        fila = [
+                            fecha_reg, turno_reg, inspector, modelo, pzas_defecto,
+                            1, rev1, rev2, rech,
+                            desc_def_sel, cod_def_sel,
+                            0, 0, 0,  # Hojas Verdes/Amarillas al cierre; Blanca en pestaña Contención
+                            hora_reg, linea, material_doc, estatus_final,
+                            "OK" if chk1 else "NG",
+                            "OK" if chk2 else "NG",
+                            "OK" if chk3 else "NG",
+                            "OK" if chk4 else "NG",
+                            "OK" if chk5 else "NG",
+                            "OK" if chk6 else "NG",
+                            "OK" if chk7 else "NG",
+                            comentarios
+                        ]
+                        sheet.append_row(fila, value_input_option="USER_ENTERED", table_range="A1")
+
+                        if estatus_final == "OK":
+                            st.session_state["cola_etiquetas"].append({
+                                "fecha": fecha_reg,
+                                "turno": turno_reg,
+                                "hora": hora_reg,
+                                "linea": linea,
+                                "modelo": modelo,
+                                "cantidad": cantidad_pzas,
+                                "material_doc": material_doc,
+                                "inspector": inspector,
+                                "comentarios": comentarios
+                            })
+                        st.success(f"✅ Tarima `{modelo}` (SAP: `{material_doc}`) guardada correctamente.")
+                except Exception as e:
+                    st.error(f"Error al guardar: {e}")
+
+    # --- COLA DE IMPRESIÓN PDF 4 EN 1 ---
+    n_cola = len(st.session_state["cola_etiquetas"])
     st.divider()
-    st.subheader("📲 Enviar Resumen al Grupo de WhatsApp")
-    
-    texto_wa = st.session_state["ultimo_reporte_wa"]
-    st.code(texto_wa, language=None)
-    
-    texto_codificado = urllib.parse.quote(texto_wa.encode("utf-8"))
-    url_wa = f"https://api.whatsapp.com/send?text={texto_codificado}"
-    
-    st.link_button(
-        "📤 Abrir WhatsApp y Enviar al Grupo",
-        url=url_wa,
-        type="primary",
-        use_container_width=True
-    )
+    st.subheader(f"🖨️ Cola de Etiquetas para Imprimir ({n_cola}/4)")
+
+    if n_cola > 0:
+        for idx, etq in enumerate(st.session_state["cola_etiquetas"], 1):
+            st.caption(f"{idx}. **#{etq['modelo']}** | {etq['cantidad']} pzas | Línea {etq['linea']} | SAP: `{etq['material_doc']}`")
+
+        if n_cola >= 4:
+            st.success("🎉 ¡Ya juntaste 4 etiquetas! Descarga el PDF para enviarlo a WhatsApp e imprimir en la laptop.")
+
+        pdf_bytes = generar_pdf_etiquetas_4_en_1(st.session_state["cola_etiquetas"])
+        c_pdf1, c_pdf2 = st.columns(2)
+        with c_pdf1:
+            st.download_button(
+                label=f"📄 Descargar PDF ({min(n_cola, 4)} en 1)",
+                data=pdf_bytes,
+                file_name=f"etiquetas_{fecha_reg.replace('/', '')}_T{turno_reg}.pdf",
+                mime="application/pdf",
+                type="primary",
+                use_container_width=True
+            )
+        with c_pdf2:
+            if st.button("🗑️ Vaciar Cola", use_container_width=True):
+                st.session_state["cola_etiquetas"] = []
+                st.rerun()
+    else:
+        st.caption("Las tarimas liberadas como OK se irán agregando aquí automáticamente (hasta 4 por hoja Carta).")
+
+# =========================================================
+# PESTAÑA 2: CONTENCIÓN HOJA BLANCA (1 EN 1)
+# =========================================================
+with tab_cont:
+    st.subheader("⬜ Registrar Tarima de Contención (10130746)")
+    st.caption("Cada registro equivale a 1 tarima con Hoja Blanca.")
+
+    insp_cont = st.selectbox("Inspector", INSPECTORES, key="insp_cont")
+    if insp_cont == "Otro":
+        insp_cont = st.text_input("Escribe tu nombre:", key="insp_cont_otro")
+
+    cant_blanca = st.number_input("Tarimas con Hoja Blanca a registrar ahora:", min_value=1, value=1, step=1, key="cant_hb_unit")
+    fecha_c, turno_c, hora_c = obtener_fecha_turno_hora()
+
+    if st.button("⬜ Guardar Hoja Blanca", type="primary", use_container_width=True):
+        if insp_cont == "Seleccionar..." or not insp_cont.strip():
+            st.error("⚠️ Selecciona tu nombre de inspector.")
+        else:
+            try:
+                fila_cont = [
+                    fecha_c, turno_c, insp_cont, NOMBRE_PARTE_CONTENCION,
+                    CAPACIDAD_PALLET.get("10130746", 15), cant_blanca,
+                    0, 0, 0, "N/A", "N/A",
+                    0, 0, cant_blanca,
+                    hora_c, "-", "CONTENCION", "OK",
+                    "-", "-", "-", "-", "-", "-", "-", "Contención material emplayado"
+                ]
+                sheet.append_row(fila_cont, value_input_option="USER_ENTERED", table_range="A1")
+                st.success(f"✅ Se registró {cant_blanca} tarima(s) de Contención (Hoja Blanca).")
+            except Exception as e:
+                st.error(f"Error al guardar contención: {e}")
+
+# =========================================================
+# PESTAÑA 3: CIERRE DE TURNO Y REPORTE WHATSAPP
+# =========================================================
+with tab_cierre:
+    st.subheader("📲 Cierre de Turno y Reporte para WhatsApp")
+    fecha_auto, turno_auto, _ = obtener_fecha_turno_hora()
+
+    c_cf, c_ct, c_ci = st.columns(3)
+    with c_cf:
+        fecha_rep = st.text_input("Fecha Operativa", value=fecha_auto, key="fecha_rep")
+    with c_ct:
+        turno_rep = st.selectbox("Turno", ["1", "2", "3"], index=["1", "2", "3"].index(turno_auto), key="turno_rep")
+    with c_ci:
+        insp_rep = st.selectbox("Inspector", INSPECTORES, key="insp_rep")
+
+    c_hv, c_ha = st.columns(2)
+    with c_hv:
+        hv_cierre = st.number_input("🟢 Hojas Verdes (Pend. SAP)", min_value=0, value=0, step=1, key="hv_cierre")
+    with c_ha:
+        ha_cierre = st.number_input("🟡 Hojas Amarillas (Pend. Corrección)", min_value=0, value=0, step=1, key="ha_cierre")
+
+    if st.button("📊 Generar Resumen del Turno", type="primary", use_container_width=True):
+        if insp_rep == "Seleccionar...":
+            st.error("⚠️ Selecciona el inspector para el reporte.")
+        else:
+            try:
+                datos = sheet.get_all_records()
+                df = pd.DataFrame(datos)
+                if df.empty:
+                    st.warning("Aún no hay registros en la hoja Tarima_x_Tarima.")
+                else:
+                    df_turno = df[
+                        (df["Fecha"].astype(str) == str(fecha_rep)) &
+                        (df["Turno"].astype(str) == str(turno_rep))
+                    ].copy()
+
+                    resumen_mod = {}
+                    total_lib = 0
+                    total_rech = 0
+                    total_hb = int(pd.to_numeric(df_turno["Hoja_Blanca"], errors="coerce").fillna(0).sum())
+
+                    df_reg = df_turno[df_turno["#Parte"] != NOMBRE_PARTE_CONTENCION]
+                    for mod, grp in df_reg.groupby("#Parte"):
+                        t_lib = int(pd.to_numeric(grp[grp["Estatus_Final"] == "OK"]["Tarimas"], errors="coerce").fillna(0).sum())
+                        p_lib = int(
+                            pd.to_numeric(grp["1era revisión"], errors="coerce").fillna(0).sum() +
+                            pd.to_numeric(grp["2da revisión"], errors="coerce").fillna(0).sum()
+                        )
+                        p_rech = int(pd.to_numeric(grp["Rechazado"], errors="coerce").fillna(0).sum())
+                        resumen_mod[str(mod)] = {"tarimas_lib": t_lib, "pzas_lib": p_lib, "pzas_rech": p_rech}
+                        total_lib += t_lib
+                        total_rech += p_rech
+
+                    # Registrar hojas verdes y amarillas si > 0
+                    if hv_cierre > 0 or ha_cierre > 0:
+                        fila_cierre = [
+                            fecha_rep, turno_rep, insp_rep, "CIERRE_TURNO",
+                            0, 0, 0, 0, 0, "N/A", "N/A",
+                            hv_cierre, ha_cierre, 0,
+                            datetime.now(ZONA_HORARIA_MX).strftime("%H:%M"),
+                            "-", "-", "CIERRE", "-", "-", "-", "-", "-", "-", "-", "Pendientes fin de turno"
+                        ]
+                        sheet.append_row(fila_cierre, value_input_option="USER_ENTERED", table_range="A1")
+
+                    msg_wa = construir_mensaje_whatsapp(
+                        fecha_rep, turno_rep, insp_rep,
+                        resumen_mod, total_lib, hv_cierre, ha_cierre,
+                        total_rech, total_hb
+                    )
+                    st.session_state["ultimo_reporte_wa"] = msg_wa
+                    st.success("✅ Resumen generado correctamente.")
+            except Exception as e:
+                st.error(f"Error al leer Google Sheets: {e}")
+
+    if "ultimo_reporte_wa" in st.session_state:
+        texto_wa = st.session_state["ultimo_reporte_wa"]
+        st.code(texto_wa, language=None)
+        texto_codificado = urllib.parse.quote(texto_wa.encode("utf-8"))
+        url_wa = f"https://api.whatsapp.com/send?text={texto_codificado}"
+        st.link_button(
+            "📤 Abrir WhatsApp y Enviar al Grupo",
+            url=url_wa,
+            type="primary",
+            use_container_width=True
+        )
