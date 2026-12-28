@@ -170,13 +170,15 @@ ENCABEZADOS_HOJA = [
     "Descripcion_Defecto", "Cod_Defecto", "Hoja_Verde", "Hoja_Amarilla",
     "Hoja_Blanca", "Hora", "Linea", "Material_Doc_SAP", "Estatus_Final",
     "CHK_NP_Unico", "CHK_NP_Estampado", "CHK_Inhibidor", "CHK_Dimensional",
-    "CHK_Visual_Maq_Fund", "CHK_Visual_Pintura", "CHK_Estiba_Pack", "Comentarios"
+    "CHK_Visual_Maq_Fund", "CHK_Visual_Pintura", "CHK_Estiba_Pack",
+    "Comentarios", "Impresa"
 ]
 
 # =========================================================
 # FUNCIONES AUXILIARES
 # =========================================================
 def obtener_fecha_turno_hora():
+    """Turnos exactos sin tolerancia: T1 (09:00-16:59), T2 (17:00-23:59), T3 (00:00-08:59)."""
     ahora = datetime.now(ZONA_HORARIA_MX)
     hora_actual = ahora.time()
     fecha_dt = ahora - timedelta(days=1) if hora_actual < dtime(9, 0) else ahora
@@ -185,7 +187,7 @@ def obtener_fecha_turno_hora():
 
     if dtime(9, 0) <= hora_actual < dtime(17, 0):
         turno = "1"
-    elif dtime(17, 0) <= hora_actual or hora_actual < dtime(0, 30):
+    elif dtime(17, 0) <= hora_actual <= dtime(23, 59, 59):
         turno = "2"
     else:
         turno = "3"
@@ -193,10 +195,10 @@ def obtener_fecha_turno_hora():
     return fecha_str, turno, hora_str
 
 def generar_pdf_etiquetas_4_en_1(lista_etiquetas):
-    """Genera un PDF tamaño Carta con hasta 4 etiquetas F-QA-04-010-Rev B en cuadrícula 2x2."""
+    """Genera un PDF tamaño Carta con 1, 2, 3 o 4 etiquetas F-QA-04-010-Rev B en cuadrícula 2x2."""
     buffer = io.BytesIO()
     c = canvas.Canvas(buffer, pagesize=letter)
-    page_w, page_h = letter  # 215.9 x 279.4 mm
+    page_w, page_h = letter
 
     margen_x = 6 * mm
     margen_y = 6 * mm
@@ -226,11 +228,9 @@ def generar_pdf_etiquetas_4_en_1(lista_etiquetas):
         x = x0 + pad
         y = y0 + pad
 
-        # Marco exterior
         c.setLineWidth(1.2)
         c.rect(x, y, w, h)
 
-        # Encabezado: Marca + Título + Línea
         c.setFont("Helvetica-BoldOblique", 8)
         c.drawString(x + 3 * mm, y + h - 7 * mm, "MAT FOUNDRY")
         c.setFont("Helvetica", 6)
@@ -243,7 +243,6 @@ def generar_pdf_etiquetas_4_en_1(lista_etiquetas):
         c.drawString(x + w - 24 * mm, y + h - 14.5 * mm, f"Línea: {etq['linea']}")
         c.line(x + w - 15 * mm, y + h - 15.2 * mm, x + w - 3 * mm, y + h - 15.2 * mm)
 
-        # Fecha / Turno
         c.setFont("Helvetica-Bold", 8)
         c.drawString(x + 4 * mm, y + h - 22 * mm, f"Fecha:  {etq['fecha']}")
         c.line(x + 15 * mm, y + h - 23 * mm, x + w * 0.58, y + h - 23 * mm)
@@ -251,14 +250,12 @@ def generar_pdf_etiquetas_4_en_1(lista_etiquetas):
         c.drawString(x + w * 0.65, y + h - 22 * mm, f"TURNO: {etq['turno']}")
         c.line(x + w * 0.77, y + h - 23 * mm, x + w - 4 * mm, y + h - 23 * mm)
 
-        # No. Parte / Hora
         c.drawString(x + 4 * mm, y + h - 31 * mm, f"No. PARTE:  {etq['modelo']}")
         c.line(x + 21 * mm, y + h - 32 * mm, x + w * 0.58, y + h - 32 * mm)
 
         c.drawString(x + w * 0.65, y + h - 31 * mm, f"HORA: {etq['hora']}")
         c.line(x + w * 0.75, y + h - 32 * mm, x + w - 4 * mm, y + h - 32 * mm)
 
-        # Óvalos Fundición / Maquinado
         c.setFont("Helvetica-Bold", 7)
         c.drawString(x + 4 * mm, y + h - 41 * mm, "PIEZA FUNDICIÓN / CASTING")
         c.ellipse(x + 42 * mm, y + h - 42.5 * mm, x + 50 * mm, y + h - 37.5 * mm, fill=0)
@@ -266,7 +263,6 @@ def generar_pdf_etiquetas_4_en_1(lista_etiquetas):
         c.drawString(x + 54 * mm, y + h - 41 * mm, "PIEZA MAQUINADA")
         c.ellipse(x + 79 * mm, y + h - 42.5 * mm, x + 87 * mm, y + h - 37.5 * mm, fill=1)
 
-        # Recuadro Cantidad de Piezas y Lote/Colada
         c.setFont("Helvetica-Bold", 7.5)
         c.drawString(x + 4 * mm, y + h - 55 * mm, "CANTIDAD DE PIEZAS:")
         c.rect(x + 34 * mm, y + h - 61 * mm, 24 * mm, 13 * mm)
@@ -279,7 +275,6 @@ def generar_pdf_etiquetas_4_en_1(lista_etiquetas):
         c.setFont("Helvetica-Bold", 7.5)
         c.drawCentredString(x + 60 * mm + (w - 63 * mm) / 2, y + h - 62 * mm, etq["material_doc"])
 
-        # Código QR con toda la información de trazabilidad
         qr_data = f"{etq['modelo']}|{etq['cantidad']}|T{etq['turno']}|L{etq['linea']}|{etq['fecha']} {etq['hora']}|SAP:{etq['material_doc']}|{etq['inspector']}"
         qr_img = qrcode.make(qr_data)
         qr_buf = io.BytesIO()
@@ -287,7 +282,6 @@ def generar_pdf_etiquetas_4_en_1(lista_etiquetas):
         qr_buf.seek(0)
         c.drawImage(ImageReader(qr_buf), x + w - 26 * mm, y + 18 * mm, width=22 * mm, height=22 * mm)
 
-        # Comentarios
         c.setFont("Helvetica-Bold", 7)
         c.drawString(x + 4 * mm, y + 32 * mm, "COMENTARIOS:")
         coment = (etq.get("comentarios") or "").strip()
@@ -297,7 +291,6 @@ def generar_pdf_etiquetas_4_en_1(lista_etiquetas):
         c.drawString(x + 4 * mm, y + 21 * mm, f"Mat. Doc SAP: {etq['material_doc']}")
         c.line(x + 4 * mm, y + 19.5 * mm, x + w - 29 * mm, y + 19.5 * mm)
 
-        # Firma Inspector y pie de formato
         c.setFont("Helvetica-Bold", 7.5)
         c.drawString(x + 4 * mm, y + 11 * mm, "INSPECTOR DE CALIDAD:")
         c.setFont("Helvetica", 8)
@@ -324,6 +317,37 @@ def leer_codigo_de_barras(uploaded_img):
     except Exception:
         return None
     return None
+
+def obtener_etiquetas_pendientes(ws):
+    """Lee de Google Sheets todas las tarimas OK con Impresa = 'NO' para no perder la cola al recargar."""
+    try:
+        valores = ws.get_all_values()
+        if len(valores) <= 1:
+            return []
+        headers = valores[0]
+        if "Impresa" not in headers:
+            return []
+        pendientes = []
+        idx_imp = headers.index("Impresa")
+        idx_est = headers.index("Estatus_Final")
+        for num_fila, row in enumerate(valores[1:], start=2):
+            row_padded = row + [""] * (len(headers) - len(row))
+            if row_padded[idx_est] == "OK" and row_padded[idx_imp].strip().upper() == "NO":
+                pendientes.append({
+                    "row_num": num_fila,
+                    "fecha": row_padded[0],
+                    "turno": row_padded[1],
+                    "inspector": row_padded[2],
+                    "modelo": row_padded[3],
+                    "cantidad": row_padded[6] if row_padded[6] != "0" else row_padded[7],
+                    "hora": row_padded[14],
+                    "linea": row_padded[15],
+                    "material_doc": row_padded[16],
+                    "comentarios": row_padded[25]
+                })
+        return pendientes
+    except Exception:
+        return []
 
 def construir_mensaje_whatsapp(fecha, turno, inspector, resumen_modelos, total_lib, h_verde, h_amarilla, total_pzas_rech, tarimas_h_blanca):
     lineas = [
@@ -372,6 +396,10 @@ def conectar_hoja_tarima_x_tarima():
 
     try:
         ws = wb.worksheet(NOMBRE_HOJA_NUEVA)
+        # Asegurar encabezado "Impresa" en la columna AA si la hoja ya existía sin él
+        header_row = ws.row_values(1)
+        if "Impresa" not in header_row:
+            ws.update_cell(1, 27, "Impresa")
     except gspread.WorksheetNotFound:
         ws = wb.add_worksheet(title=NOMBRE_HOJA_NUEVA, rows=5000, cols=len(ENCABEZADOS_HOJA))
         ws.append_row(ENCABEZADOS_HOJA, value_input_option="USER_ENTERED")
@@ -382,10 +410,6 @@ try:
 except Exception as e:
     st.error(f"⚠️ Error al conectar con Google Sheets: {e}")
     st.stop()
-
-# Inicializar cola de impresión en sesión
-if "cola_etiquetas" not in st.session_state:
-    st.session_state["cola_etiquetas"] = []
 
 # =========================================================
 # INTERFAZ PRINCIPAL
@@ -411,8 +435,27 @@ with tab_reg:
     with c_i2:
         linea = st.selectbox("Línea", LINEAS, key="linea_reg")
 
-    fecha_reg, turno_reg, hora_reg = obtener_fecha_turno_hora()
-    st.info(f"📅 **Fecha:** `{fecha_reg}` | 🕒 **Turno:** `{turno_reg}` | ⏰ **Hora:** `{hora_reg}`")
+    # Modo Automático o Extemporáneo (sin tolerancia en turnos)
+    modo_tiempo = st.radio(
+        "Modo Fecha y Turno:",
+        ["⚡ Automático (Ahora)", "✏️ Manual (Extemporáneo)"],
+        horizontal=True,
+        key="modo_tiempo_reg"
+    )
+
+    if modo_tiempo == "⚡ Automático (Ahora)":
+        fecha_reg, turno_reg, hora_reg = obtener_fecha_turno_hora()
+        st.info(f"📅 **Fecha:** `{fecha_reg}` | 🕒 **Turno:** `{turno_reg}` | ⏰ **Hora:** `{hora_reg}`")
+    else:
+        c_f, c_t, c_h = st.columns(3)
+        with c_f:
+            fecha_input = st.date_input("Fecha Operativa", value=datetime.now(ZONA_HORARIA_MX), format="DD/MM/YYYY", key="f_manual")
+            fecha_reg = fecha_input.strftime("%d/%m/%Y")
+        with c_t:
+            turno_reg = st.selectbox("Turno", ["1", "2", "3"], key="t_manual")
+        with c_h:
+            hora_input = st.time_input("Hora", value=datetime.now(ZONA_HORARIA_MX).time(), key="h_manual")
+            hora_reg = hora_input.strftime("%H:%M")
 
     c_mod, c_rev = st.columns([1.4, 1])
     with c_mod:
@@ -429,20 +472,29 @@ with tab_reg:
 
     cantidad_pzas = st.number_input("Cantidad de piezas en la tarima", min_value=1, value=pzas_defecto, step=1, key="cant_pzas_tar")
 
-    # --- ESCANEO DE CÓDIGO SAP (10 DÍGITOS) ---
+    # --- CAPTURA O FOTO DEL CÓDIGO SAP (10 DÍGITOS) ---
     st.markdown("---")
     st.markdown("#### 📷 Material doc. No (SAP - 10 dígitos)")
+    modo_sap = st.radio(
+        "¿Cómo deseas ingresar el código SAP?",
+        ["📷 Tomar foto al código", "⌨️ Digitar 10 dígitos"],
+        horizontal=True,
+        key="modo_sap"
+    )
 
-    if PYZBAR_DISPONIBLE:
-        foto_sap = st.camera_input("Toma foto al código de barras de la hoja de SAP (opcional)", key="cam_sap")
-        if foto_sap is not None:
-            codigo_leido = leer_codigo_de_barras(foto_sap)
-            if codigo_leido:
-                solo_digitos = "".join(ch for ch in codigo_leido if ch.isdigit())
-                st.session_state["sap_doc_input"] = solo_digitos[:10]
-                st.success(f"✅ Código detectado: `{solo_digitos[:10]}`")
-            else:
-                st.warning("No se pudo leer el código en la foto. Puedes escribirlo abajo.")
+    if modo_sap == "📷 Tomar foto al código":
+        if PYZBAR_DISPONIBLE:
+            foto_sap = st.camera_input("Enfoca el código de barras de la hoja de SAP", key="cam_sap")
+            if foto_sap is not None:
+                codigo_leido = leer_codigo_de_barras(foto_sap)
+                if codigo_leido:
+                    solo_digitos = "".join(ch for ch in codigo_leido if ch.isdigit())
+                    st.session_state["sap_doc_input"] = solo_digitos[:10]
+                    st.success(f"✅ Código detectado: `{solo_digitos[:10]}`")
+                else:
+                    st.warning("No se detectó el código en la foto. Intenta de nuevo o escríbelo abajo.")
+        else:
+            st.warning("El lector por cámara (`pyzbar`) no está instalado en el servidor. Digita los 10 dígitos abajo.")
 
     material_doc = st.text_input(
         "Número de Material Doc. SAP (exactamente 10 dígitos):",
@@ -481,7 +533,7 @@ with tab_reg:
 
     comentarios = st.text_input("Comentarios (opcional):", key="coment_tar")
 
-    if st.button("🚀 Guardar Tarima y Agregar Etiqueta", type="primary", use_container_width=True):
+    if st.button("🚀 Guardar Tarima", type="primary", use_container_width=True):
         if inspector == "Seleccionar..." or not inspector.strip():
             st.error("⚠️ Selecciona tu nombre de inspector.")
         elif not modelo:
@@ -493,20 +545,20 @@ with tab_reg:
         else:
             with st.spinner("Validando y guardando en Google Sheets..."):
                 try:
-                    # Validar duplicado de Material doc. No
                     col_sap = sheet.col_values(17)  # Columna Q: Material_Doc_SAP
                     if material_doc in col_sap:
-                        st.error(f"⛔ El Material doc. No `{material_doc}` ya fue registrado anteriormente. Verifica para evitar duplicados.")
+                        st.error(f"⛔ El Material doc. No `{material_doc}` ya fue registrado anteriormente.")
                     else:
                         rev1 = cantidad_pzas if (estatus_final == "OK" and tipo_rev == "1ra Revisión") else 0
                         rev2 = cantidad_pzas if (estatus_final == "OK" and tipo_rev == "2da Revisión") else 0
                         rech = cantidad_pzas if estatus_final == "Retorno" else 0
+                        estado_impresa = "NO" if estatus_final == "OK" else "N/A"
 
                         fila = [
                             fecha_reg, turno_reg, inspector, modelo, pzas_defecto,
                             1, rev1, rev2, rech,
                             desc_def_sel, cod_def_sel,
-                            0, 0, 0,  # Hojas Verdes/Amarillas al cierre; Blanca en pestaña Contención
+                            0, 0, 0,
                             hora_reg, linea, material_doc, estatus_final,
                             "OK" if chk1 else "NG",
                             "OK" if chk2 else "NG",
@@ -515,43 +567,36 @@ with tab_reg:
                             "OK" if chk5 else "NG",
                             "OK" if chk6 else "NG",
                             "OK" if chk7 else "NG",
-                            comentarios
+                            comentarios,
+                            estado_impresa
                         ]
                         sheet.append_row(fila, value_input_option="USER_ENTERED", table_range="A1")
-
-                        if estatus_final == "OK":
-                            st.session_state["cola_etiquetas"].append({
-                                "fecha": fecha_reg,
-                                "turno": turno_reg,
-                                "hora": hora_reg,
-                                "linea": linea,
-                                "modelo": modelo,
-                                "cantidad": cantidad_pzas,
-                                "material_doc": material_doc,
-                                "inspector": inspector,
-                                "comentarios": comentarios
-                            })
                         st.success(f"✅ Tarima `{modelo}` (SAP: `{material_doc}`) guardada correctamente.")
+                        st.rerun()
                 except Exception as e:
                     st.error(f"Error al guardar: {e}")
 
-    # --- COLA DE IMPRESIÓN PDF 4 EN 1 ---
-    n_cola = len(st.session_state["cola_etiquetas"])
+    # --- COLA DE IMPRESIÓN PERSISTENTE (1, 2, 3 o 4 ETIQUETAS) ---
     st.divider()
-    st.subheader(f"🖨️ Cola de Etiquetas para Imprimir ({n_cola}/4)")
+    pendientes_imp = obtener_etiquetas_pendientes(sheet)
+    n_pend = len(pendientes_imp)
+    st.subheader(f"🖨️ Etiquetas Pendientes por Imprimir ({n_pend})")
 
-    if n_cola > 0:
-        for idx, etq in enumerate(st.session_state["cola_etiquetas"], 1):
+    if n_pend > 0:
+        lote_imprimir = pendientes_imp[:4]
+        for idx, etq in enumerate(lote_imprimir, 1):
             st.caption(f"{idx}. **#{etq['modelo']}** | {etq['cantidad']} pzas | Línea {etq['linea']} | SAP: `{etq['material_doc']}`")
 
-        if n_cola >= 4:
-            st.success("🎉 ¡Ya juntaste 4 etiquetas! Descarga el PDF para enviarlo a WhatsApp e imprimir en la laptop.")
+        if n_pend >= 4:
+            st.success("🎉 ¡Ya tienes 4 etiquetas listas para imprimir en una sola hoja Carta!")
+        else:
+            st.info(f"Puedes generar el PDF ahora mismo con {n_pend} etiqueta(s) o esperar a juntar 4.")
 
-        pdf_bytes = generar_pdf_etiquetas_4_en_1(st.session_state["cola_etiquetas"])
+        pdf_bytes = generar_pdf_etiquetas_4_en_1(lote_imprimir)
         c_pdf1, c_pdf2 = st.columns(2)
         with c_pdf1:
             st.download_button(
-                label=f"📄 Descargar PDF ({min(n_cola, 4)} en 1)",
+                label=f"📄 Descargar PDF ({len(lote_imprimir)} etiqueta(s))",
                 data=pdf_bytes,
                 file_name=f"etiquetas_{fecha_reg.replace('/', '')}_T{turno_reg}.pdf",
                 mime="application/pdf",
@@ -559,11 +604,16 @@ with tab_reg:
                 use_container_width=True
             )
         with c_pdf2:
-            if st.button("🗑️ Vaciar Cola", use_container_width=True):
-                st.session_state["cola_etiquetas"] = []
-                st.rerun()
+            if st.button("✅ Marcar como impresas", use_container_width=True):
+                try:
+                    for etq in lote_imprimir:
+                        sheet.update_cell(etq["row_num"], 27, "SI")
+                    st.success("Etiquetas marcadas como impresas.")
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"Error al actualizar estado: {e}")
     else:
-        st.caption("Las tarimas liberadas como OK se irán agregando aquí automáticamente (hasta 4 por hoja Carta).")
+        st.caption("No hay etiquetas pendientes por imprimir.")
 
 # =========================================================
 # PESTAÑA 2: CONTENCIÓN HOJA BLANCA (1 EN 1)
@@ -590,7 +640,8 @@ with tab_cont:
                     0, 0, 0, "N/A", "N/A",
                     0, 0, cant_blanca,
                     hora_c, "-", "CONTENCION", "OK",
-                    "-", "-", "-", "-", "-", "-", "-", "Contención material emplayado"
+                    "-", "-", "-", "-", "-", "-", "-",
+                    "Contención material emplayado", "N/A"
                 ]
                 sheet.append_row(fila_cont, value_input_option="USER_ENTERED", table_range="A1")
                 st.success(f"✅ Se registró {cant_blanca} tarima(s) de Contención (Hoja Blanca).")
@@ -650,14 +701,14 @@ with tab_cierre:
                         total_lib += t_lib
                         total_rech += p_rech
 
-                    # Registrar hojas verdes y amarillas si > 0
                     if hv_cierre > 0 or ha_cierre > 0:
                         fila_cierre = [
                             fecha_rep, turno_rep, insp_rep, "CIERRE_TURNO",
                             0, 0, 0, 0, 0, "N/A", "N/A",
                             hv_cierre, ha_cierre, 0,
                             datetime.now(ZONA_HORARIA_MX).strftime("%H:%M"),
-                            "-", "-", "CIERRE", "-", "-", "-", "-", "-", "-", "-", "Pendientes fin de turno"
+                            "-", "-", "CIERRE", "-", "-", "-", "-", "-", "-", "-",
+                            "Pendientes fin de turno", "N/A"
                         ]
                         sheet.append_row(fila_cierre, value_input_option="USER_ENTERED", table_range="A1")
 
