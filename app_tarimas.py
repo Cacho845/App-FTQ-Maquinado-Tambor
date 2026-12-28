@@ -189,7 +189,6 @@ def obtener_fecha_turno_hora():
     hora_actual = ahora.time()
     hora_str = ahora.strftime("%H:%M")
 
-    # Si es entre 00:00 y 06:59, la fecha operativa es la del día anterior
     if hora_actual < dtime(7, 0):
         fecha_dt = ahora - timedelta(days=1)
     else:
@@ -217,7 +216,6 @@ def generar_pdf_etiquetas_4_en_1(lista_etiquetas):
     ancho_etq = (page_w - 2 * margen_x) / 2
     alto_etq = (page_h - 2 * margen_y) / 2
 
-    # Líneas punteadas de corte al centro
     c.setDash(3, 3)
     c.setStrokeColorRGB(0.5, 0.5, 0.5)
     c.line(page_w / 2, 0, page_w / 2, page_h)
@@ -226,10 +224,10 @@ def generar_pdf_etiquetas_4_en_1(lista_etiquetas):
     c.setStrokeColorRGB(0, 0, 0)
 
     posiciones = [
-        (margen_x, page_h - margen_y - alto_etq),                  # Superior izquierda
-        (margen_x + ancho_etq, page_h - margen_y - alto_etq),      # Superior derecha
-        (margen_x, margen_y),                                      # Inferior izquierda
-        (margen_x + ancho_etq, margen_y)                           # Inferior derecha
+        (margen_x, page_h - margen_y - alto_etq),
+        (margen_x + ancho_etq, page_h - margen_y - alto_etq),
+        (margen_x, margen_y),
+        (margen_x + ancho_etq, margen_y)
     ]
 
     for i, etq in enumerate(lista_etiquetas[:4]):
@@ -361,15 +359,20 @@ def obtener_etiquetas_pendientes(ws):
     except Exception:
         return []
 
-def construir_mensaje_whatsapp(fecha, turno, inspector, resumen_modelos, total_lib, h_verde, h_amarilla, total_pzas_rech, tarimas_h_blanca):
+def construir_mensaje_whatsapp(fecha, turno, inspector, resumen_lineas, resumen_modelos, total_lib, h_verde, h_amarilla, total_pzas_rech, tarimas_h_blanca):
     lineas = [
-        "\U0001F4E6 *REPORTE DE LIBERACIÓN Y CONTENCIÓN*",
-        f"\U0001F4C5 *Fecha:* {fecha} | \U0001F552 *Turno:* {turno}",
+        "\U0001F4E6 *REPORTE DE CIERRE DE TURNO*",
+        f"\U0001F4C5 *Fecha Operativa:* {fecha} | \U0001F552 *Turno:* {turno}",
         f"\U0001F477 *Inspector:* {inspector}"
     ]
 
+    if resumen_lineas:
+        lineas.extend(["", "\U0001F3ED *Tarimas Liberadas por Línea:*"])
+        for lin, datos in resumen_lineas.items():
+            lineas.append(f"\u25AA *Línea {lin}:* {datos['tarimas_lib']} tarimas ({datos['pzas_lib']} pzas)")
+
     if resumen_modelos:
-        lineas.extend(["", "\U0001F4CB *Tarimas Liberadas por Modelo:*"])
+        lineas.extend(["", "\U0001F4CB *Total Tarimas por Modelo:*"])
         for mod, datos in resumen_modelos.items():
             if datos["tarimas_lib"] > 0:
                 lineas.append(f"\u25AA *#{mod}:* {datos['tarimas_lib']} tarimas ({datos['pzas_lib']} pzas)")
@@ -408,10 +411,8 @@ def conectar_hoja_tarima_x_tarima():
 
     try:
         ws = wb.worksheet(NOMBRE_HOJA_NUEVA)
-        # Ampliar columnas automáticamente si la hoja solo tiene 26 (A-Z)
         if ws.col_count < len(ENCABEZADOS_HOJA):
             ws.add_cols(len(ENCABEZADOS_HOJA) - ws.col_count)
-        # Asegurar encabezado "Impresa" en la columna AA (27)
         header_row = ws.row_values(1)
         if "Impresa" not in header_row:
             ws.update_cell(1, 27, "Impresa")
@@ -450,7 +451,6 @@ with tab_reg:
     with c_i2:
         linea = st.selectbox("Línea", LINEAS, key="linea_reg")
 
-    # Modo Automático o Extemporáneo (sin tolerancia en turnos)
     modo_tiempo = st.radio(
         "Modo Fecha y Turno:",
         ["⚡ Automático (Ahora)", "✏️ Manual (Extemporáneo)"],
@@ -485,7 +485,6 @@ with tab_reg:
     with c_rev:
         tipo_rev = st.radio("Revisión:", ["1ra Revisión", "2da Revisión"], horizontal=True, key="tipo_rev")
 
-    # Key dinámica por modelo para que siempre cargue la cantidad por defecto del modelo elegido
     cantidad_pzas = st.number_input(
         "Cantidad de piezas en la tarima",
         min_value=1,
@@ -494,7 +493,6 @@ with tab_reg:
         key=f"cant_pzas_tar_{modelo_sel}"
     )
 
-    # --- CAPTURA O FOTO DEL CÓDIGO SAP (10 DÍGITOS) ---
     st.markdown("---")
     st.markdown("#### 📷 Material doc. No (SAP - 10 dígitos)")
     modo_sap = st.radio(
@@ -525,7 +523,6 @@ with tab_reg:
         placeholder="Ej. 4901234567"
     ).strip()
 
-    # --- CHECKLIST DE 7 PUNTOS ---
     st.markdown("---")
     st.markdown("#### ✅ Checklist de Liberación")
     marcar_todo = st.toggle("Marcar todo OK", value=False, key="toggle_todo_ok")
@@ -567,7 +564,7 @@ with tab_reg:
         else:
             with st.spinner("Validando y guardando en Google Sheets..."):
                 try:
-                    col_sap = sheet.col_values(17)  # Columna Q: Material_Doc_SAP
+                    col_sap = sheet.col_values(17)
                     if material_doc in col_sap:
                         st.error(f"⛔ El Material doc. No `{material_doc}` ya fue registrado anteriormente.")
                     else:
@@ -598,7 +595,6 @@ with tab_reg:
                 except Exception as e:
                     st.error(f"Error al guardar: {e}")
 
-    # --- COLA DE IMPRESIÓN PERSISTENTE (1, 2, 3 o 4 ETIQUETAS) ---
     st.divider()
     pendientes_imp = obtener_etiquetas_pendientes(sheet)
     n_pend = len(pendientes_imp)
@@ -702,16 +698,36 @@ with tab_cierre:
                     st.warning("Aún no hay registros en la hoja Tarima_x_Tarima.")
                 else:
                     df_turno = df[
-                        (df["Fecha"].astype(str) == str(fecha_rep)) &
-                        (df["Turno"].astype(str) == str(turno_rep))
+                        (df["Fecha"].astype(str).str.strip() == str(fecha_rep).strip()) &
+                        (df["Turno"].astype(str).str.strip() == str(turno_rep).strip())
                     ].copy()
 
+                    # Excluir filas de contención y filas previas de CIERRE_TURNO para el conteo de tarimas
+                    df_reg = df_turno[
+                        (df_turno["#Parte"] != NOMBRE_PARTE_CONTENCION) &
+                        (df_turno["#Parte"] != "CIERRE_TURNO")
+                    ].copy()
+
+                    resumen_lineas = {}
                     resumen_mod = {}
                     total_lib = 0
                     total_rech = 0
                     total_hb = int(pd.to_numeric(df_turno["Hoja_Blanca"], errors="coerce").fillna(0).sum())
 
-                    df_reg = df_turno[df_turno["#Parte"] != NOMBRE_PARTE_CONTENCION]
+                    # Desglose por Línea (solo tarimas liberadas OK)
+                    df_ok = df_reg[df_reg["Estatus_Final"] == "OK"]
+                    for lin, grp in df_ok.groupby("Linea"):
+                        lin_str = str(lin).strip()
+                        if not lin_str or lin_str == "-":
+                            continue
+                        t_lin = int(pd.to_numeric(grp["Tarimas"], errors="coerce").fillna(0).sum())
+                        p_lin = int(
+                            pd.to_numeric(grp["1era revisión"], errors="coerce").fillna(0).sum() +
+                            pd.to_numeric(grp["2da revisión"], errors="coerce").fillna(0).sum()
+                        )
+                        resumen_lineas[lin_str] = {"tarimas_lib": t_lin, "pzas_lib": p_lin}
+
+                    # Total por Modelo
                     for mod, grp in df_reg.groupby("#Parte"):
                         t_lib = int(pd.to_numeric(grp[grp["Estatus_Final"] == "OK"]["Tarimas"], errors="coerce").fillna(0).sum())
                         p_lib = int(
@@ -736,13 +752,32 @@ with tab_cierre:
 
                     msg_wa = construir_mensaje_whatsapp(
                         fecha_rep, turno_rep, insp_rep,
-                        resumen_mod, total_lib, hv_cierre, ha_cierre,
-                        total_rech, total_hb
+                        resumen_lineas, resumen_mod, total_lib,
+                        hv_cierre, ha_cierre, total_rech, total_hb
                     )
                     st.session_state["ultimo_reporte_wa"] = msg_wa
+                    st.session_state["ultimo_resumen_lineas"] = resumen_lineas
+                    st.session_state["ultimo_resumen_modelos"] = resumen_mod
                     st.success("✅ Resumen generado correctamente.")
             except Exception as e:
                 st.error(f"Error al leer Google Sheets: {e}")
+
+    # Tablas de vista previa en pantalla
+    if "ultimo_resumen_lineas" in st.session_state and st.session_state["ultimo_resumen_lineas"]:
+        st.markdown("#### 🏭 Tarimas por Línea")
+        df_lin_view = pd.DataFrame([
+            {"Línea": lin, "Tarimas Liberadas": d["tarimas_lib"], "Piezas": d["pzas_lib"]}
+            for lin, d in st.session_state["ultimo_resumen_lineas"].items()
+        ])
+        st.dataframe(df_lin_view, use_container_width=True, hide_index=True)
+
+    if "ultimo_resumen_modelos" in st.session_state and st.session_state["ultimo_resumen_modelos"]:
+        st.markdown("#### 📋 Total Tarimas por Modelo")
+        df_mod_view = pd.DataFrame([
+            {"#Parte": mod, "Tarimas Liberadas": d["tarimas_lib"], "Piezas Liberadas": d["pzas_lib"], "Piezas Retorno/Rechazo": d["pzas_rech"]}
+            for mod, d in st.session_state["ultimo_resumen_modelos"].items()
+        ])
+        st.dataframe(df_mod_view, use_container_width=True, hide_index=True)
 
     if "ultimo_reporte_wa" in st.session_state:
         texto_wa = st.session_state["ultimo_reporte_wa"]
