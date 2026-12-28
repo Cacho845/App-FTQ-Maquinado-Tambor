@@ -370,12 +370,16 @@ def construir_mensaje_whatsapp(fecha, turno, inspector, resumen_lineas, resumen_
         lineas.extend(["", "\U0001F3ED *Tarimas Liberadas por Línea:*"])
         for lin, datos in resumen_lineas.items():
             lineas.append(f"\u25AA *Línea {lin}:* {datos['tarimas_lib']} tarimas ({datos['pzas_lib']} pzas)")
+            for mod, md in datos.get("modelos", {}).items():
+                etq_tar = "tarima" if md["tarimas_lib"] == 1 else "tarimas"
+                lineas.append(f"   - #{mod}: {md['tarimas_lib']} {etq_tar} ({md['pzas_lib']} pzas)")
 
     if resumen_modelos:
         lineas.extend(["", "\U0001F4CB *Total Tarimas por Modelo:*"])
         for mod, datos in resumen_modelos.items():
             if datos["tarimas_lib"] > 0:
-                lineas.append(f"\u25AA *#{mod}:* {datos['tarimas_lib']} tarimas ({datos['pzas_lib']} pzas)")
+                etq_tar = "tarima" if datos["tarimas_lib"] == 1 else "tarimas"
+                lineas.append(f"\u25AA *#{mod}:* {datos['tarimas_lib']} {etq_tar} ({datos['pzas_lib']} pzas)")
             elif datos["pzas_rech"] > 0:
                 lineas.append(f"\u25AA *#{mod}:* 0 tarimas liberadas ({datos['pzas_rech']} pzas rechazadas)")
 
@@ -702,7 +706,6 @@ with tab_cierre:
                         (df["Turno"].astype(str).str.strip() == str(turno_rep).strip())
                     ].copy()
 
-                    # Excluir filas de contención y filas previas de CIERRE_TURNO para el conteo de tarimas
                     df_reg = df_turno[
                         (df_turno["#Parte"] != NOMBRE_PARTE_CONTENCION) &
                         (df_turno["#Parte"] != "CIERRE_TURNO")
@@ -714,7 +717,7 @@ with tab_cierre:
                     total_rech = 0
                     total_hb = int(pd.to_numeric(df_turno["Hoja_Blanca"], errors="coerce").fillna(0).sum())
 
-                    # Desglose por Línea (solo tarimas liberadas OK)
+                    # Desglose por Línea y Modelo (solo tarimas liberadas OK)
                     df_ok = df_reg[df_reg["Estatus_Final"] == "OK"]
                     for lin, grp in df_ok.groupby("Linea"):
                         lin_str = str(lin).strip()
@@ -725,7 +728,20 @@ with tab_cierre:
                             pd.to_numeric(grp["1era revisión"], errors="coerce").fillna(0).sum() +
                             pd.to_numeric(grp["2da revisión"], errors="coerce").fillna(0).sum()
                         )
-                        resumen_lineas[lin_str] = {"tarimas_lib": t_lin, "pzas_lib": p_lin}
+                        modelos_lin = {}
+                        for mod_l, grp_m in grp.groupby("#Parte"):
+                            t_ml = int(pd.to_numeric(grp_m["Tarimas"], errors="coerce").fillna(0).sum())
+                            p_ml = int(
+                                pd.to_numeric(grp_m["1era revisión"], errors="coerce").fillna(0).sum() +
+                                pd.to_numeric(grp_m["2da revisión"], errors="coerce").fillna(0).sum()
+                            )
+                            modelos_lin[str(mod_l)] = {"tarimas_lib": t_ml, "pzas_lib": p_ml}
+
+                        resumen_lineas[lin_str] = {
+                            "tarimas_lib": t_lin,
+                            "pzas_lib": p_lin,
+                            "modelos": modelos_lin
+                        }
 
                     # Total por Modelo
                     for mod, grp in df_reg.groupby("#Parte"):
@@ -764,12 +780,20 @@ with tab_cierre:
 
     # Tablas de vista previa en pantalla
     if "ultimo_resumen_lineas" in st.session_state and st.session_state["ultimo_resumen_lineas"]:
-        st.markdown("#### 🏭 Tarimas por Línea")
-        df_lin_view = pd.DataFrame([
-            {"Línea": lin, "Tarimas Liberadas": d["tarimas_lib"], "Piezas": d["pzas_lib"]}
-            for lin, d in st.session_state["ultimo_resumen_lineas"].items()
-        ])
-        st.dataframe(df_lin_view, use_container_width=True, hide_index=True)
+        st.markdown("#### 🏭 Tarimas por Línea y Modelo")
+        filas_lin = []
+        for lin, d in st.session_state["ultimo_resumen_lineas"].items():
+            detalle_mod = ", ".join([
+                f"#{m}: {md['tarimas_lib']} tar. ({md['pzas_lib']} pzas)"
+                for m, md in d.get("modelos", {}).items()
+            ])
+            filas_lin.append({
+                "Línea": lin,
+                "Total Tarimas": d["tarimas_lib"],
+                "Total Piezas": d["pzas_lib"],
+                "Detalle por Modelo": detalle_mod
+            })
+        st.dataframe(pd.DataFrame(filas_lin), use_container_width=True, hide_index=True)
 
     if "ultimo_resumen_modelos" in st.session_state and st.session_state["ultimo_resumen_modelos"]:
         st.markdown("#### 📋 Total Tarimas por Modelo")
